@@ -59,27 +59,34 @@ export function ditherRaster(width: number, height: number): boolean {
 }
 
 /**
- * The on-screen scale above which a layer switches from plain bilinear
- * magnification to the bicubic path in the layer shader.
+ * The on-screen scale above which a layer takes the ENLARGE filter (Lanczos-3).
  *
  * It is 1.0 plus a hair. At exactly 1.0 the destination pixels land on the
  * source texel centres, where every resampler returns the same texel and there
  * is nothing to recover, so the identity case stays on the byte-stable LINEAR
  * path. The hair keeps a keyframed zoom that hovers around 1.0 (and float noise
  * in the quad arithmetic) from flickering between the two, which costs nothing
- * to allow because the two filters are indistinguishable down there anyway.
+ * to allow because the filters are indistinguishable down there anyway.
  */
-export const BICUBIC_MIN_SCALE = 1.001
+export const ENLARGE_MIN_SCALE = 1.001
+
+/** The mirror of ENLARGE_MIN_SCALE: below this the layer takes the SHRINK filter. */
+export const SHRINK_MAX_SCALE = 0.999
+
+/** Which resampler a layer's source fetch uses. 'linear' is the legacy hardware path. */
+export type LayerFilter = 'linear' | 'enlarge' | 'shrink'
+
+const LAYER_FILTERS: readonly LayerFilter[] = ['linear', 'enlarge', 'shrink']
 
 /**
- * Does this layer take the bicubic (Catmull-Rom) magnification path? Two gates,
- * and both must pass.
+ * Which filter does this layer take? Two gates, and both must pass for anything
+ * but 'linear'.
  *
- *   MAGNIFYING  the layer covers more destination pixels than it has source
- *               texels. At or below 1:1 there is nothing a better resampler can
- *               recover, and staying on LINEAR there is what keeps an
- *               unmagnified export byte-identical to the one before this
- *               existed.
+ *   NOT 1:1     the layer covers more destination pixels than it has source
+ *               texels ('enlarge') or fewer ('shrink'). At 1:1 there is nothing
+ *               a better resampler can recover, and staying on LINEAR there is
+ *               what keeps an unscaled export byte-identical to the one before
+ *               this existed.
  *
  *   HD AND UP   the same fence `ditherRaster` draws, and deliberately the SAME
  *               FUNCTION rather than a second copy of one rule: the golden
@@ -91,8 +98,11 @@ export const BICUBIC_MIN_SCALE = 1.001
  * flag fixed at construction would go stale the moment he switches a project
  * from 640x360 to 1080x1920.
  */
-export function bicubicLayer(scale: number, frameW: number, frameH: number): boolean {
-  return scale > BICUBIC_MIN_SCALE && ditherRaster(frameW, frameH)
+export function layerFilter(scale: number, frameW: number, frameH: number): LayerFilter {
+  if (!ditherRaster(frameW, frameH)) return 'linear'
+  if (scale > ENLARGE_MIN_SCALE) return 'enlarge'
+  if (scale > 0 && scale < SHRINK_MAX_SCALE) return 'shrink'
+  return 'linear'
 }
 
 /**
@@ -285,92 +295,247 @@ vec3 ditherPm(vec3 pm, float a, float on, vec2 p, float seed) {
 }
 `
 
-// BICUBIC MAGNIFICATION, for layers drawn LARGER than their source.
+// LANCZOS RESIZE, for layers drawn at any scale other than 1:1.
 //
-// gl.TEXTURE_MAG_FILTER = gl.LINEAR is two taps per axis, the softest resampler
-// there is, and it was what every magnified layer went through. His single most
+// Two programs, picked per draw by layerFilter(): ENLARGE for a layer drawn
+// larger than its source, SHRINK for one drawn smaller. At 1:1 neither is
+// compiled in and the plain LINEAR fetch stays, which is what keeps the identity
+// case byte-stable.
+//
+// WHY THE OLD FILTERS LOST PICTURE. Magnified layers went through plain bilinear
+// (two taps per axis, the softest resampler there is) and then through a clamped
+// Catmull-Rom; minified ones went through the trilinear mip chain. His most
 // common operation is cutting a vertical short from 1920x1080 footage, which
-// magnifies the source about 1.78x to fill a 1080x1920 frame (the note in
-// export/exportPlan.ts states the same figure). The softening happened BEFORE
+// enlarges the source about 1.78x to fill a 1080x1920 frame, and a 9:16 clip also
+// fills the taller Phone frame (1080x2112) at 1.1x. The softening happened BEFORE
 // the encoder ever saw a pixel, so no encoder setting could put it back.
 //
-// MEASURED on his RTX 4060 with _verify/quality.mjs, at exactly that 1.7778x:
-// the old path matched a CPU bilinear model to 56.30 dB, which is rounding, so
-// it was PROVABLY plain bilinear and not a guess; against a lanczos-3 resample
-// of the identical crop it sat at 21.71 dB / 0.9571 SSIM and kept 76.7% of the
-// reference's local contrast.
+// MEASURED on his RTX 4060 with _verify/quality-phone.mjs on the natural scene
+// (PSNR against a true reference rendered straight at the target size):
 //
-// Catmull-Rom is cubic convolution with a = -0.5 over a 4x4 neighbourhood:
-// sharper transitions than bilinear, and a small deliberate overshoot at an edge
-// that the eye reads as retained detail.
+//   1080 footage enlarged 1.1x   bilinear 36.78   Catmull-Rom (old) 39.79   CPU lanczos-3 46.98
+//   4K footage shrunk 0.55x      trilinear mips (old) 33.32   plain bilinear 47.31   CPU lanczos-3 58.49
 //
-// THE OVERSHOOT IS ALSO ITS ONE DANGER. On a hard edge Catmull-Rom rings, and a
-// ring around every caption border would be a new defect, not a fix. So the
-// result is CLAMPED to the range of the four texels plain bilinear would have
-// read. Inside that box the filter is free to be sharper; outside it, it cannot
-// invent a halo. That box is the honest bound: it is exactly the interval the
-// old filter's answer was already guaranteed to lie in.
+// The shrink row is the bigger finding: the trilinear mip chain was WORSE than
+// plain bilinear, so a 4K clip came out softer than a 1080 clip.
+//
+// NOW, same script, same scene, same machine:
+//
+//   1080 footage enlarged 1.1x   Lanczos-3 enlarge 46.16   (CPU lanczos-3 46.98, 0.8 dB apart)
+//   4K footage shrunk 0.55x      Lanczos-3 shrink  52.12   (plain bilinear 47.31, CPU lanczos-3 58.49)
+//
+// and _verify/quality.mjs at the 1.78x cover (1920x1080 into 1080x1920) against
+// its lanczos-3 reference: 18.20 dB before, 31.57 dB now, local contrast kept
+// 89.7 % before, 96.9 % now. The 4K shrink is still 6.4 dB short of the CPU
+// reference; switching to the exact sRGB curve, or switching the output dither
+// off, moved it by under 0.5 dB, so those are not the cause and the remainder
+// was not isolated.
+//
+// COST, _verify/resize-cost.mjs, one 1080x2112 frame, best of 15 x 60 renders:
+//
+//                                   before     now
+//   4K 2160x3840 shrunk 0.55x       0.27 ms    3.3 to 3.9 ms
+//   1080x1920 enlarged 1.1x         0.45 ms    0.6 ms
+//   1920x1080 cover 1.78x           0.46 ms    0.6 ms
+//   1:1 control                     0.16 ms    0.12 ms (the same program as before)
+//
+// The 4K shrink is the expensive one: about 120 taps a pixel, each taking a
+// square root, in one pass. A two-pass separable version through a scratch
+// target would cut that to about 24 taps and is the next step if the preview
+// needs the headroom; the numbers above are the full 1080x2112 raster, and a
+// preview panel draws about 40 % of those pixels.
+//
+// BOTH FILTERS RUN ON THE ENCODED PICTURE, NOT ON LIGHT. The sRGB texture
+// decodes to linear light on every fetch, and filtering that light was the
+// first version here: it scored 41.4 dB (enlarge) and 40.4 dB (shrink) because
+// the reference, like every scaler an editor is compared with, filters the
+// encoded numbers. Taking the square root of each tap (the cheap stand-in for
+// the sRGB curve, 0.3 to 0.4 dB behind the exact curve and about 25 % faster)
+// and squaring the result gives 46.2 and 52.1. Compositing, blending and the
+// effect stack still work in light exactly as before; only this one fetch
+// differs, and the result handed on is linear light again.
+//
+// ENLARGE is Lanczos-3: a windowed sinc over a 6x6 neighbourhood, texelFetch at
+// level 0. Weights are normalised, so a flat area stays flat. A windowed sinc
+// rings on a hard edge, and a ring around every caption border would be a new
+// defect, so the result is clamped to the range of the four texels plain
+// bilinear would have read (the centre 2x2), as the Catmull-Rom was. Measured on
+// the natural scene, clamp strength 1.0 (full) 46.16 dB, 0.6 46.23, 0.0 (none)
+// 45.82, and on the worst-case pattern 19.75, 19.81, 19.88: the blend is worth
+// 0.1 dB either way, so full strength stays, which keeps "no halo by
+// construction" true and _verify/magnify-halo.mjs unchanged (its numbers are
+// identical to the Catmull-Rom's).
+//
+// SHRINK is a Lanczos whose support WIDENS by the footprint: a layer drawn at
+// 0.55x reads source texels that are 1.82 apart per destination pixel, so the
+// kernel is stretched by that much and every source texel inside it contributes,
+// which is what removes the aliasing a mip lookup or a 2-tap filter leaves. The
+// footprint comes from the screen-space derivative of the texel position, so it
+// is right for a preview canvas smaller than the sequence raster and for a
+// rotated layer (one isotropic number, the larger axis). To bound the tap count,
+// the filter reads the mip level that leaves a remaining footprint between 1 and
+// 2 texels per pixel, so it never needs more than about 12x12 taps whatever the
+// shrink. Shrink has NO ring clamp (the 4K row scores 52.12 without
+// one; a clamp to the taps' range was not measured). Reading the mip
+// level nearest the footprint (a coarser level and fewer taps) was tried and
+// lost 11 dB on the 4K row, because the box filter that builds the chain is
+// the very softness this replaces, so the level is the one that leaves 1 to 2.
 //
 // Taps are texelFetch, not texture(): they have to be the raw texels, not what
-// the LINEAR filter or the mip chain would hand back. Level 0 is the right level
-// by construction, because this path only ever runs when the layer is MAGNIFIED,
-// which is precisely when level 0 is the level GL would pick anyway.
+// the LINEAR filter or the mip chain would hand back.
 //
 // Taps are clamped into the layer's own CROP window rather than into the whole
 // texture, so a cropped clip cannot pull the pixels the crop removed back in
-// along its border. Plain bilinear could not reach them; neither can this.
-const BICUBIC_GLSL = `
-vec4 olpTap(sampler2D tex, vec2 p, vec2 lo, vec2 hi) {
-  return texelFetch(tex, ivec2(clamp(p, lo, hi)), 0);
+// along its border. On a mip level above 0 the window shrinks inward to the
+// whole texels that lie inside the crop, because a coarser texel that straddles
+// the crop edge already averaged in pixels the crop removed.
+const LANCZOS_COMMON_GLSL = `
+const float OLP_PI = 3.14159265358979;
+// Lobes of the windowed sinc. Three is the classic sharp-but-clean choice.
+const float OLP_LOBES = 3.0;
+// 1 = clamp the result to the local range (no halo at all); 0 = leave the ring.
+const float OLP_RING_BLEND = 1.0;
+
+float olpLanczos(float x, float a) {
+  x = abs(x);
+  if (x >= a) return 0.0;
+  if (x < 1e-4) return 1.0;
+  float px = OLP_PI * x;
+  return a * sin(px) * sin(px / a) / (px * px);
 }
 
-vec4 olpBicubic(sampler2D tex, vec2 uv, vec4 rect) {
+// A tap, as ENCODED values. The sRGB texture decodes to light on every fetch;
+// the resample runs on the encoded picture instead (a square root as the cheap
+// stand-in for the sRGB curve) and olpDecode puts light back. See the note above.
+vec4 olpFetch(sampler2D tex, vec2 p, int lvl) {
+  vec4 s = texelFetch(tex, ivec2(p), lvl);
+  return vec4(sqrt(s.rgb), s.a);
+}
+vec4 olpDecode(vec4 e) {
+  vec3 c = clamp(e.rgb, 0.0, 1.0);
+  return vec4(c * c, clamp(e.a, 0.0, 1.0));
+}
+
+// The window of texels this layer may read at a given mip level.
+void olpWindow(vec4 rect, vec2 size, int lvl, out vec2 lo, out vec2 hi) {
+  vec2 outerLo = clamp(floor(rect.xy * size), vec2(0.0), size - 1.0);
+  vec2 outerHi = clamp(ceil(rect.zw * size) - 1.0, outerLo, size - 1.0);
+  lo = outerLo;
+  hi = outerHi;
+  if (lvl > 0) {
+    vec2 innerLo = clamp(ceil(rect.xy * size), vec2(0.0), size - 1.0);
+    vec2 innerHi = clamp(floor(rect.zw * size) - 1.0, vec2(0.0), size - 1.0);
+    if (innerHi.x >= innerLo.x) { lo.x = innerLo.x; hi.x = innerHi.x; }
+    if (innerHi.y >= innerLo.y) { lo.y = innerLo.y; hi.y = innerHi.y; }
+  }
+}
+`
+
+const ENLARGE_GLSL = `
+vec4 olpEnlarge(sampler2D tex, vec2 uv, vec4 rect) {
   vec2 size = vec2(textureSize(tex, 0));
-  vec2 lo = clamp(floor(rect.xy * size), vec2(0.0), size - 1.0);
-  vec2 hi = clamp(ceil(rect.zw * size) - 1.0, lo, size - 1.0);
+  vec2 lo, hi;
+  olpWindow(rect, size, 0, lo, hi);
 
   // Texel i is centred at i + 0.5, so the sample sits at uv*size - 0.5 in index
-  // space and the 4x4 neighbourhood starts one texel before floor(that). Get
-  // this half-pixel wrong and the filter is measuring the mistake.
+  // space. Get this half-pixel wrong and the filter is measuring the mistake.
   vec2 pos = uv * size - 0.5;
   vec2 base = floor(pos);
   vec2 f = pos - base;
 
-  // Cubic convolution, a = -0.5, at offsets -1, 0, 1, 2. The four weights sum to
-  // exactly 1 for every f, so a flat area stays flat and the 1:1 case is a copy.
-  vec4 wx = vec4(
-    f.x * (-0.5 + f.x * (1.0 - 0.5 * f.x)),
-    1.0 + f.x * f.x * (-2.5 + 1.5 * f.x),
-    f.x * (0.5 + f.x * (2.0 - 1.5 * f.x)),
-    f.x * f.x * (-0.5 + 0.5 * f.x));
-  vec4 wy = vec4(
-    f.y * (-0.5 + f.y * (1.0 - 0.5 * f.y)),
-    1.0 + f.y * f.y * (-2.5 + 1.5 * f.y),
-    f.y * (0.5 + f.y * (2.0 - 1.5 * f.y)),
-    f.y * f.y * (-0.5 + 0.5 * f.y));
+  // Taps at offsets -2..3 around base, i.e. distances f+2, f+1, f, f-1, f-2, f-3.
+  float wx[6];
+  float wy[6];
+  float sx = 0.0;
+  float sy = 0.0;
+  for (int k = 0; k < 6; k++) {
+    float d = float(k) - 2.0;
+    wx[k] = olpLanczos(f.x - d, OLP_LOBES);
+    wy[k] = olpLanczos(f.y - d, OLP_LOBES);
+    sx += wx[k];
+    sy += wy[k];
+  }
 
   // The bounds start inverted and the four centre taps always replace them,
   // because an 8-bit texture's samples are in [0, 1] by definition.
   vec4 acc = vec4(0.0);
   vec4 lom = vec4(1.0);
   vec4 him = vec4(0.0);
-  for (int j = 0; j < 4; j++) {
+  for (int j = 0; j < 6; j++) {
     vec4 row = vec4(0.0);
-    for (int i = 0; i < 4; i++) {
-      vec4 s = olpTap(tex, base + vec2(float(i) - 1.0, float(j) - 1.0), lo, hi);
+    for (int i = 0; i < 6; i++) {
+      vec2 p = clamp(base + vec2(float(i) - 2.0, float(j) - 2.0), lo, hi);
+      vec4 s = olpFetch(tex, p, 0);
       row += s * wx[i];
-      // The centre 2x2 is exactly the footprint plain bilinear reads, and
-      // clamping to its range is what stops the ringing becoming a halo. Both
-      // loop counters are the same for every fragment in the draw, so this
-      // branch costs nothing: it folds away when the compiler unrolls.
-      if (i > 0 && i < 3 && j > 0 && j < 3) {
+      // The centre 2x2 is exactly the footprint plain bilinear reads.
+      if (i > 1 && i < 4 && j > 1 && j < 4) {
         lom = min(lom, s);
         him = max(him, s);
       }
     }
     acc += row * wy[j];
   }
-  return clamp(acc, lom, him);
+  acc /= (sx * sy);
+  return olpDecode(mix(acc, clamp(acc, lom, him), OLP_RING_BLEND));
+}
+`
+
+// Texels of level 0 per destination pixel, from the derivative of the texel
+// position. It must be read in uniform control flow, so main() calls it first.
+const FOOTPRINT_GLSL = `
+float olpFootprint(sampler2D tex, vec2 uv) {
+  vec2 p = uv * vec2(textureSize(tex, 0));
+  return max(length(dFdx(p)), length(dFdy(p)));
+}
+`
+
+const SHRINK_GLSL = `
+// The widest kernel stretch a level may be left with. Mip levels keep it under
+// 2; it only grows past that on a texture that has no mip chain.
+const float OLP_MAX_STRETCH = 4.0;
+const int OLP_MAX_TAPS = 26;
+const float OLP_SHRINK_LOBES = 3.0;
+
+vec4 olpShrink(sampler2D tex, vec2 uv, vec4 rect, float foot) {
+  vec2 size0 = vec2(textureSize(tex, 0));
+  int top = OLP_MIPS == 1 ? int(floor(log2(min(size0.x, size0.y)))) : 0;
+  int lvl = clamp(int(floor(log2(max(foot, 1.0)))), 0, top);
+  vec2 size = vec2(textureSize(tex, lvl));
+  float r = min(max(foot / exp2(float(lvl)), 1.0), OLP_MAX_STRETCH);
+
+  vec2 lo, hi;
+  olpWindow(rect, size, lvl, lo, hi);
+
+  vec2 pos = uv * size - 0.5;
+  vec2 first = ceil(pos - OLP_SHRINK_LOBES * r);
+  int n = min(int(floor(2.0 * OLP_SHRINK_LOBES * r)) + 1, OLP_MAX_TAPS);
+
+  float wx[OLP_MAX_TAPS];
+  for (int i = 0; i < OLP_MAX_TAPS; i++) {
+    if (i >= n) break;
+    wx[i] = olpLanczos((first.x + float(i) - pos.x) / r, OLP_SHRINK_LOBES);
+  }
+
+  vec4 acc = vec4(0.0);
+  float wsum = 0.0;
+  for (int j = 0; j < OLP_MAX_TAPS; j++) {
+    if (j >= n) break;
+    float dy = first.y + float(j) - pos.y;
+    float wyj = olpLanczos(dy / r, OLP_SHRINK_LOBES);
+    vec4 row = vec4(0.0);
+    float rsum = 0.0;
+    for (int i = 0; i < OLP_MAX_TAPS; i++) {
+      if (i >= n) break;
+      vec2 p = clamp(vec2(first.x + float(i), first.y + float(j)), lo, hi);
+      vec4 s = olpFetch(tex, p, lvl);
+      row += s * wx[i];
+      rsum += wx[i];
+    }
+    acc += row * wyj;
+    wsum += rsum * wyj;
+  }
+  acc /= wsum;
+  return olpDecode(acc);
 }
 `
 
@@ -397,6 +562,22 @@ void main() {
 /** Uniform name for one param of the effect sitting at stack index `i`. */
 const uniformName = (i: number, key: string): string => `u_fx${i}_${key}`
 
+/** The GLSL a layer variant carries for its resampler, or nothing for 'linear'. */
+function resampleGlsl(filter: LayerFilter, mips: boolean): string {
+  if (filter === 'linear') return ''
+  const common = `const int OLP_MIPS = ${mips ? 1 : 0};\n${LANCZOS_COMMON_GLSL}`
+  return filter === 'enlarge'
+    ? `${common}${ENLARGE_GLSL}`
+    : `${common}${FOOTPRINT_GLSL}${SHRINK_GLSL}`
+}
+
+/** The one source fetch of the layer shader, per filter. */
+function sourceFetch(filter: LayerFilter): string {
+  if (filter === 'enlarge') return 'olpEnlarge(uTex, vUV, uUVRect)'
+  if (filter === 'shrink') return 'olpShrink(uTex, vUV, uUVRect, olpFoot)'
+  return 'texture(uTex, vUV)'
+}
+
 /**
  * Build the per-layer fragment shader for one POINTWISE effect stack. Each
  * effect's GLSL body is concatenated in stack order inside its own block scope,
@@ -408,11 +589,18 @@ const uniformName = (i: number, key: string): string => `u_fx${i}_${key}`
  * PREMULTIPLIED alpha so the alpha-OVER blend (ONE, ONE_MINUS_SRC_ALPHA)
  * composites correctly.
  *
- * `bicubic` swaps the ONE source fetch for the clamped Catmull-Rom above and is
- * compiled as its own variant, so a layer that is not magnified never carries
- * the 16 taps in its program at all, not even behind a branch.
+ * `filter` swaps the ONE source fetch for a Lanczos resample (see the block
+ * above LANCZOS_COMMON_GLSL) and is compiled as its own variant, so a layer at
+ * 1:1 never carries the taps in its program at all, not even behind a branch.
+ * `mips` says the source textures have a full mip chain, which the shrink
+ * filter reads coarser levels of.
  */
-function buildLayerFs(pointwise: readonly ResolvedEffect[], withMask: boolean, bicubic: boolean): string {
+export function buildLayerFs(
+  pointwise: readonly ResolvedEffect[],
+  withMask: boolean,
+  filter: LayerFilter,
+  mips: boolean,
+): string {
   const decls: string[] = []
   const bodies: string[] = []
   // Global scope functions some bodies call (the looks' shared helpers and their
@@ -482,10 +670,10 @@ ${maskDecls}
 ${decls.join('\n')}
 ${DITHER_GLSL}
 ${SRGB_GLSL}
-${bicubic ? BICUBIC_GLSL : ''}${helpers.length > 0 ? `\n${helpers.join('\n')}` : ''}
+${resampleGlsl(filter, mips)}${helpers.length > 0 ? `\n${helpers.join('\n')}` : ''}
 out vec4 outColor;
 void main() {
-  if (vUV.x < uUVRect.x || vUV.x > uUVRect.z || vUV.y < uUVRect.y || vUV.y > uUVRect.w) {
+${filter === 'shrink' ? '  float olpFoot = olpFootprint(uTex, vUV);\n' : ''}  if (vUV.x < uUVRect.x || vUV.x > uUVRect.z || vUV.y < uUVRect.y || vUV.y > uUVRect.w) {
     outColor = vec4(0.0);
     return;
   }
@@ -496,7 +684,7 @@ void main() {
     outColor = vec4(0.0);
     return;
   }
-  vec4 src = ${bicubic ? 'olpBicubic(uTex, vUV, uUVRect)' : 'texture(uTex, vUV)'};
+  vec4 src = ${sourceFetch(filter)};
   // The sample is LINEAR light (sRGB texture, decoded and filtered by the
   // GPU). The effect stack was written for encoded values and his saved looks
   // depend on that, so when there IS a stack it runs on the encoded picture
@@ -1422,8 +1610,8 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
     return prog
   }
 
-  const layerKey = (pointwise: readonly ResolvedEffect[], withMask: boolean, bicubic: boolean): string =>
-    stackSignature(pointwise) + (withMask ? '#mask' : '') + (bicubic ? '#bicubic' : '')
+  const layerKey = (pointwise: readonly ResolvedEffect[], withMask: boolean, filter: LayerFilter): string =>
+    stackSignature(pointwise) + (withMask ? '#mask' : '') + (filter === 'linear' ? '' : `#${filter}`)
 
   function warm(shapes: readonly LayerShape[]): void {
     for (const shape of shapes) {
@@ -1431,10 +1619,10 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
       // effect follows. (A shutter smear is only known at draw time.)
       const hasPost = shape.effects.some(isNeighborhood)
       const pointwise = layerPointwise(shape.effects, hasPost)
-      for (const bicubic of [false, true]) {
-        const key = layerKey(pointwise, shape.mask, bicubic)
+      for (const filter of LAYER_FILTERS) {
+        const key = layerKey(pointwise, shape.mask, filter)
         if (layerPrograms.has(key) || pendingPrograms.has(key)) continue
-        const prog = startLink(buildLayerFs(pointwise, shape.mask, bicubic))
+        const prog = startLink(buildLayerFs(pointwise, shape.mask, filter, mipmapSources))
         if (prog) pendingPrograms.set(key, prog)
       }
       // A look's passes start here too, but only for a sequence that has a look
@@ -1458,12 +1646,12 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
   function getLayerProgram(
     pointwise: readonly ResolvedEffect[],
     withMask: boolean,
-    bicubic: boolean,
+    filter: LayerFilter,
   ): LayerProgram {
     // Masked layers compile their own variant of the stack program, because an
     // unmasked identity clip must never pay for mask uniforms it doesn't have.
-    // Magnified layers do the same with the bicubic fetch, for the same reason.
-    const key = layerKey(pointwise, withMask, bicubic)
+    // Resized layers do the same with their Lanczos fetch, for the same reason.
+    const key = layerKey(pointwise, withMask, filter)
     const hit = layerPrograms.get(key)
     if (hit) return hit
     // A warmed program is used if it linked. A failed one is compiled again the
@@ -1474,7 +1662,7 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
     if (warmed && gl.getProgramParameter(warmed, gl.LINK_STATUS)) prog = warmed
     else {
       if (warmed) gl.deleteProgram(warmed)
-      prog = link(gl, LAYER_VS, buildLayerFs(pointwise, withMask, bicubic))
+      prog = link(gl, LAYER_VS, buildLayerFs(pointwise, withMask, filter, mipmapSources))
     }
     const entry: LayerProgram = {
       prog,
@@ -1939,8 +2127,9 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
       const tex = hit?.tex ?? gl.createTexture()!
       gl.bindTexture(gl.TEXTURE_2D, tex)
       if (!hit) setTexParams(mipmapSources)
-      // An sRGB texture: the GPU decodes on every sample, so bilinear, bicubic
-      // and the mip chain all filter light, not encoded numbers.
+      // An sRGB texture: the GPU decodes on every sample, so the LINEAR filter
+      // and the mip chain filter light, not encoded numbers. The Lanczos taps
+      // re-encode what they fetch (see the note above LANCZOS_COMMON_GLSL).
       if (fastUpload) uploadThroughStage(tex, source, texW, texH, true, stillStage)
       else gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, source)
       // Stable sources upload once, so the mip chain is built once and then
@@ -2255,13 +2444,13 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
 
     // `barsLast`: the layer has a neighborhood pass, so its bars are drawn after it.
     const pointwise = layerPointwise(layer.effects, barsLast)
-    // Magnified layers sample through the clamped Catmull-Rom instead of plain
-    // bilinear. Decided per DRAW from the quad the transform just produced, so a
+    // Resized layers sample through a Lanczos filter instead of the hardware
+    // bilinear / mip lookup. Decided per DRAW from the quad the transform just produced, so a
     // keyframed zoom picks the right filter on every frame it crosses 1:1, and
     // from the SEQUENCE raster (frameW/frameH), never the canvas, so the preview
     // and the export take the same branch on the same clip.
-    const bicubic = bicubicLayer(quadScale(corners, uv, texW, texH), frameW, frameH)
-    const lp = getLayerProgram(pointwise, !!layer.mask, bicubic)
+    const filter = layerFilter(quadScale(corners, uv, texW, texH), frameW, frameH)
+    const lp = getLayerProgram(pointwise, !!layer.mask, filter)
 
     gl.useProgram(lp.prog)
     gl.bindVertexArray(layerVao)
@@ -2858,9 +3047,9 @@ export function createRenderer(gl: WebGL2RenderingContext, options?: RendererOpt
     frameW: number,
     frameH: number,
   ): void {
-    // Never bicubic: this pass reads a seq-sized FBO across a seq-sized quad, so
-    // it is 1:1 by construction and there is nothing to magnify.
-    const lp = getLayerProgram(pointwise, !!mask, false)
+    // Never resized: this pass reads a seq-sized FBO across a seq-sized quad, so
+    // it is 1:1 by construction and stays on the plain LINEAR fetch.
+    const lp = getLayerProgram(pointwise, !!mask, 'linear')
     gl.useProgram(lp.prog)
     gl.bindVertexArray(layerVao)
     gl.bindBuffer(gl.ARRAY_BUFFER, layerVbo)

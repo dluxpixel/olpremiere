@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isHdRaster } from '../export/messages'
-import { BICUBIC_MIN_SCALE, bicubicLayer } from './glRenderer'
+import { buildLayerFs, ENLARGE_MIN_SCALE, layerFilter, SHRINK_MAX_SCALE } from './glRenderer'
 import { computeQuad, cropUV, quadScale } from './mat'
 import { defaultTransform } from '../types'
 import type { ResolvedTransform } from './types'
@@ -25,8 +25,9 @@ function scaleOf(frameW: number, frameH: number, texW: number, texH: number, tra
 const coverScale = (texW: number, texH: number, frameW: number, frameH: number): number =>
   Math.max(frameW / texW, frameH / texH) / Math.min(frameW / texW, frameH / texH)
 
-// The layer shader magnifies with a clamped Catmull-Rom instead of plain
-// bilinear, and this is the arithmetic that decides which layers get it. It has
+// The layer shader resamples with a Lanczos filter instead of the hardware
+// bilinear and mip lookup, and this is the arithmetic that decides which layers
+// get it. It has
 // to be exact at 1.0 in particular: gl.TEXTURE_MAG_FILTER = gl.LINEAR is the
 // byte-stable path every golden export was recorded on, and a scale that came
 // back as 1.0000001 would quietly move those bytes.
@@ -73,14 +74,14 @@ describe('quadScale: destination pixels per source texel', () => {
   it('reads a crop-in as the magnification it really is', () => {
     // The renderer CONTAIN-fits, so cropping 25% off each side re-fits 960
     // surviving columns across the frame's full 1080. Those columns really are
-    // being enlarged, so 1.125 is the honest answer and the bicubic path is the
+    // being enlarged, so 1.125 is the honest answer and the enlarge path is the
     // right one for it.
     const full = scaleOf(1080, 1920, 1920, 1080)
     const cropped = scaleOf(1080, 1920, 1920, 1080, tf({ cropL: 0.25, cropR: 0.25 }))
     expect(full).toBeCloseTo(0.5625, 10)
     expect(cropped).toBeCloseTo(1.125, 10)
-    expect(bicubicLayer(full, 1080, 1920)).toBe(false)
-    expect(bicubicLayer(cropped, 1080, 1920)).toBe(true)
+    expect(layerFilter(full, 1080, 1920)).toBe('shrink')
+    expect(layerFilter(cropped, 1080, 1920)).toBe('enlarge')
   })
 
   it('is 0 for a degenerate source rather than dividing by zero', () => {
@@ -99,28 +100,41 @@ describe('quadScale: destination pixels per source texel', () => {
   })
 })
 
-// Two gates, and the second one is a fence around the golden export. The bicubic
-// path is a different resampler, so a layer that reaches it produces different
-// bytes by design; sub-HD must never reach it, exactly as with the dither.
-describe('bicubicLayer: only magnified layers, and only above SD', () => {
+
+// Two gates, and the second one is a fence around the golden export. The Lanczos
+// paths are different resamplers, so a layer that reaches them produces different
+// bytes by design; sub-HD must never reach them, exactly as with the dither.
+describe('layerFilter: enlarge above 1:1, shrink below it, and only above SD', () => {
   const HIS_SHORT = 16 / 9
 
-  it('takes the bicubic path for his 1.78x vertical short', () => {
-    expect(bicubicLayer(HIS_SHORT, 1080, 1920)).toBe(true)
+  it('takes the enlarge path for his 1.78x vertical short', () => {
+    expect(layerFilter(HIS_SHORT, 1080, 1920)).toBe('enlarge')
+  })
+
+  it('takes the enlarge path for a 9:16 clip filling the taller Phone frame at 1.1x', () => {
+    expect(layerFilter(1.1, 1080, 2112)).toBe('enlarge')
+  })
+
+  it('takes the shrink path for 4K footage drawn into the Phone frame at 0.55x', () => {
+    expect(layerFilter(0.55, 1080, 2112)).toBe('shrink')
+  })
+
+  it('takes the shrink path for 4K footage cut into the same vertical short', () => {
+    expect(layerFilter(8 / 9, 1080, 1920)).toBe('shrink')
+    expect(layerFilter(0.25, 3840, 2160)).toBe('shrink')
   })
 
   it('leaves the identity case on the byte-stable LINEAR path', () => {
-    expect(bicubicLayer(1, 1920, 1080)).toBe(false)
+    expect(layerFilter(1, 1920, 1080)).toBe('linear')
+    expect(layerFilter(1, 1080, 2112)).toBe('linear')
   })
 
-  it('leaves MINIFICATION alone: that is the mipmap path, not this one', () => {
-    expect(bicubicLayer(8 / 9, 1080, 1920)).toBe(false)
-    expect(bicubicLayer(0.25, 3840, 2160)).toBe(false)
-  })
-
-  it('never fires below HD, however hard the layer is magnified', () => {
-    expect(bicubicLayer(4, 640, 360)).toBe(false)
-    expect(bicubicLayer(1000, 854, 480)).toBe(false)
+  it('never fires below HD, however hard the layer is scaled', () => {
+    for (const s of [0.1, 0.5, 4, 1000]) {
+      expect(layerFilter(s, 640, 360)).toBe('linear')
+      expect(layerFilter(s, 854, 480)).toBe('linear')
+      expect(layerFilter(s, 1279, 719)).toBe('linear')
+    }
   })
 
   it('uses the same HD fence the export path draws, so the two cannot drift', () => {
@@ -134,18 +148,78 @@ describe('bicubicLayer: only magnified layers, and only above SD', () => {
       [3840, 2160],
       [1279, 719],
     ]
-    for (const [w, h] of rasters) expect(bicubicLayer(HIS_SHORT, w, h)).toBe(isHdRaster(w, h))
+    for (const [w, h] of rasters) {
+      expect(layerFilter(HIS_SHORT, w, h) !== 'linear').toBe(isHdRaster(w, h))
+      expect(layerFilter(0.5, w, h) !== 'linear').toBe(isHdRaster(w, h))
+    }
   })
 
-  it('holds a hair above 1.0, so a zoom hovering at 1:1 cannot flicker between filters', () => {
-    expect(BICUBIC_MIN_SCALE).toBeGreaterThan(1)
-    expect(bicubicLayer(BICUBIC_MIN_SCALE, 1080, 1920)).toBe(false)
-    expect(bicubicLayer(BICUBIC_MIN_SCALE + 1e-6, 1080, 1920)).toBe(true)
-    // Still small enough that his real magnification is nowhere near it.
-    expect(BICUBIC_MIN_SCALE).toBeLessThan(1.01)
+  it('holds a hair either side of 1.0, so a zoom hovering at 1:1 cannot flicker between filters', () => {
+    expect(ENLARGE_MIN_SCALE).toBeGreaterThan(1)
+    expect(ENLARGE_MIN_SCALE).toBeLessThan(1.01)
+    expect(SHRINK_MAX_SCALE).toBeLessThan(1)
+    expect(SHRINK_MAX_SCALE).toBeGreaterThan(0.99)
+    expect(layerFilter(ENLARGE_MIN_SCALE, 1080, 1920)).toBe('linear')
+    expect(layerFilter(ENLARGE_MIN_SCALE + 1e-6, 1080, 1920)).toBe('enlarge')
+    expect(layerFilter(SHRINK_MAX_SCALE, 1080, 1920)).toBe('linear')
+    expect(layerFilter(SHRINK_MAX_SCALE - 1e-6, 1080, 1920)).toBe('shrink')
   })
 
-  it('rejects a degenerate scale instead of magnifying nothing', () => {
-    expect(bicubicLayer(0, 1080, 1920)).toBe(false)
+  it('rejects a degenerate scale instead of resizing nothing', () => {
+    expect(layerFilter(0, 1080, 1920)).toBe('linear')
+    expect(layerFilter(-1, 1080, 1920)).toBe('linear')
+    expect(layerFilter(Number.NaN, 1080, 1920)).toBe('linear')
+  })
+})
+
+// A layer at 1:1 must not carry a single tap of the new filters, not even behind
+// a branch, and each resized layer carries only its own.
+describe('the layer shader carries the filter only in the variant that needs it', () => {
+  const lin = buildLayerFs([], false, 'linear', true)
+  const enl = buildLayerFs([], false, 'enlarge', true)
+  const shr = buildLayerFs([], false, 'shrink', true)
+
+  it('linear: the plain hardware fetch and none of the Lanczos code', () => {
+    expect(lin).toContain('texture(uTex, vUV)')
+    expect(lin).not.toContain('olpLanczos')
+    expect(lin).not.toContain('olpEnlarge')
+    expect(lin).not.toContain('olpShrink')
+    expect(lin).not.toContain('dFdx')
+  })
+
+  it('enlarge: the 6x6 Lanczos fetch, no shrink code and no derivatives', () => {
+    expect(enl).toContain('olpEnlarge(uTex, vUV, uUVRect)')
+    expect(enl).toContain('olpLanczos')
+    expect(enl).not.toContain('olpShrink')
+    expect(enl).not.toContain('dFdx')
+    expect(enl).not.toContain('texture(uTex, vUV)')
+  })
+
+  it('shrink: the widened Lanczos fetch, footprint read before any early return', () => {
+    expect(shr).toContain('olpShrink(uTex, vUV, uUVRect, olpFoot)')
+    expect(shr).toContain('olpFootprint')
+    expect(shr).not.toContain('olpEnlarge')
+    expect(shr).not.toContain('texture(uTex, vUV)')
+    // dFdx must run in uniform control flow, so before the crop reject returns.
+    expect(shr.indexOf('float olpFoot')).toBeGreaterThan(0)
+    expect(shr.indexOf('float olpFoot')).toBeLessThan(shr.indexOf('outColor = vec4(0.0)'))
+  })
+
+  it('shrink reads coarser mip levels only when the textures have a chain', () => {
+    expect(shr).toContain('const int OLP_MIPS = 1;')
+    expect(buildLayerFs([], false, 'shrink', false)).toContain('const int OLP_MIPS = 0;')
+  })
+
+  it('every variant keeps the premultiplied output, the dither and the content box', () => {
+    for (const fs of [lin, enl, shr]) {
+      expect(fs).toContain('outColor = vec4(ditherPm(c * a, a, uDither, gl_FragCoord.xy, uSeed), a);')
+      expect(fs).toContain('uContentBox')
+      expect(fs).toContain('float a = src.a * uOpacity;')
+    }
+  })
+
+  it('both resize filters clamp their taps into the crop window', () => {
+    expect(enl).toContain('clamp(base + vec2(float(i) - 2.0, float(j) - 2.0), lo, hi)')
+    expect(shr).toContain('clamp(vec2(first.x + float(i), first.y + float(j)), lo, hi)')
   })
 })
