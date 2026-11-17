@@ -321,26 +321,22 @@ vec3 ditherPm(vec3 pm, float a, float on, vec2 p, float seed) {
 //
 // NOW, same script, same scene, same machine:
 //
-//   1080 footage enlarged 1.1x   Lanczos-3 enlarge 46.12   (CPU lanczos-3 46.98, 0.9 dB apart)
-//   4K footage shrunk 0.55x      Lanczos-3 shrink  52.06   (plain bilinear 47.31, CPU lanczos-3 58.49)
+//   1080 footage enlarged 1.1x   Lanczos-3 enlarge 46.68   (CPU lanczos-3 46.98, 0.3 dB apart)
+//   4K footage shrunk 0.55x      Lanczos-3 shrink  55.18   (plain bilinear 47.31, CPU lanczos-3 58.49)
 //
 // and _verify/quality.mjs at the 1.78x cover (1920x1080 into 1080x1920) against
 // its lanczos-3 reference: 18.20 dB before, 31.57 dB now, local contrast kept
 // 89.7 % before, 96.9 % now.
 //
-// WHY THE 4K ROW IS STILL 6.4 DB BEHIND THE CPU REFERENCE, and why that is not
-// the filter. Scoring the app against the CPU lanczos-3 output itself (not the
-// truth) showed the error sits almost entirely in the first and last ROW of the
-// frame (rms 17.9 and 11.2 codes there, 0.3 to 0.5 everywhere else): those two
-// rows come out about 10 % darker in encoded value than the picture beside them.
-// The old trilinear path does exactly the same (226 against 250 on the same
-// pixel), a flat source does not show it, and it does not depend on the crop
-// window, so it is a property of how the frame's edge rows are drawn that
-// predates this filter and was not chased further here. Scored over rows 1 to
-// H-2 only, the same 4K natural row reads 55.28 dB against the CPU's 58.49. Of
-// the 3.2 dB left, switching the output dither off and using the exact sRGB
-// curve instead of the square root together give 57.47 dB, so the dither and
-// the cheap curve account for about 2.2 dB, and 8-bit rounding in the rest.
+// WHY THE 4K ROW IS STILL 3.3 DB BEHIND THE CPU REFERENCE. An earlier run read
+// 52.06 dB with the error in the frame's first and last row; that was the test
+// scene, not the renderer: its blur faded the scene's own border to see-through
+// (alpha 170 on row 0), the app rightly drew it as see-through, and the score
+// ignores alpha. With the scene made opaque the rows are clean and the numbers
+// above are the real ones. Of the 3.3 dB left, switching the output dither off
+// and using the exact sRGB curve instead of the square root account for about
+// 2.2 dB (the dither is wanted: it is what stops banding), 8-bit rounding the
+// rest.
 //
 // COST, _verify/resize-cost.mjs, one 1080x2112 frame, best of 15 x 60 renders.
 // The laptop GPU drifts between power states (the 1:1 control reads 0.09 to
