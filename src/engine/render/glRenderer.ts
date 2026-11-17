@@ -321,29 +321,50 @@ vec3 ditherPm(vec3 pm, float a, float on, vec2 p, float seed) {
 //
 // NOW, same script, same scene, same machine:
 //
-//   1080 footage enlarged 1.1x   Lanczos-3 enlarge 46.16   (CPU lanczos-3 46.98, 0.8 dB apart)
-//   4K footage shrunk 0.55x      Lanczos-3 shrink  52.12   (plain bilinear 47.31, CPU lanczos-3 58.49)
+//   1080 footage enlarged 1.1x   Lanczos-3 enlarge 46.12   (CPU lanczos-3 46.98, 0.9 dB apart)
+//   4K footage shrunk 0.55x      Lanczos-3 shrink  52.06   (plain bilinear 47.31, CPU lanczos-3 58.49)
 //
 // and _verify/quality.mjs at the 1.78x cover (1920x1080 into 1080x1920) against
 // its lanczos-3 reference: 18.20 dB before, 31.57 dB now, local contrast kept
-// 89.7 % before, 96.9 % now. The 4K shrink is still 6.4 dB short of the CPU
-// reference; switching to the exact sRGB curve, or switching the output dither
-// off, moved it by under 0.5 dB, so those are not the cause and the remainder
-// was not isolated.
+// 89.7 % before, 96.9 % now.
 //
-// COST, _verify/resize-cost.mjs, one 1080x2112 frame, best of 15 x 60 renders:
+// WHY THE 4K ROW IS STILL 6.4 DB BEHIND THE CPU REFERENCE, and why that is not
+// the filter. Scoring the app against the CPU lanczos-3 output itself (not the
+// truth) showed the error sits almost entirely in the first and last ROW of the
+// frame (rms 17.9 and 11.2 codes there, 0.3 to 0.5 everywhere else): those two
+// rows come out about 10 % darker in encoded value than the picture beside them.
+// The old trilinear path does exactly the same (226 against 250 on the same
+// pixel), a flat source does not show it, and it does not depend on the crop
+// window, so it is a property of how the frame's edge rows are drawn that
+// predates this filter and was not chased further here. Scored over rows 1 to
+// H-2 only, the same 4K natural row reads 55.28 dB against the CPU's 58.49. Of
+// the 3.2 dB left, switching the output dither off and using the exact sRGB
+// curve instead of the square root together give 57.47 dB, so the dither and
+// the cheap curve account for about 2.2 dB, and 8-bit rounding in the rest.
 //
-//                                   before     now
-//   4K 2160x3840 shrunk 0.55x       0.27 ms    3.3 to 3.9 ms
-//   1080x1920 enlarged 1.1x         0.45 ms    0.6 ms
-//   1920x1080 cover 1.78x           0.46 ms    0.6 ms
-//   1:1 control                     0.16 ms    0.12 ms (the same program as before)
+// COST, _verify/resize-cost.mjs, one 1080x2112 frame, best of 15 x 60 renders.
+// The laptop GPU drifts between power states (the 1:1 control reads 0.09 to
+// 0.16 ms), so read each column against its own control:
+//
+//                                   before     now (fast state)   now (slow state)
+//   4K 2160x3840 shrunk 0.55x       0.27 ms    1.7 to 2.0 ms      3.3 to 3.9 ms
+//   1080x1920 enlarged 1.1x         0.45 ms    0.5 ms             0.6 ms
+//   1920x1080 cover 1.78x           0.46 ms    0.5 ms             0.6 ms
+//   3840x2160 landscape shrunk      0.19 ms    0.8 to 1.0 ms      1.0 to 1.3 ms
+//   1:1 control                     0.16 ms    0.09 ms            0.12 ms (the same program as before)
 //
 // The 4K shrink is the expensive one: about 120 taps a pixel, each taking a
-// square root, in one pass. A two-pass separable version through a scratch
-// target would cut that to about 24 taps and is the next step if the preview
-// needs the headroom; the numbers above are the full 1080x2112 raster, and a
-// preview panel draws about 40 % of those pixels.
+// square root (the square roots are what the shader waits on), in one pass.
+// Layers are drawn into the sequence-sized accumulator in the preview as well as
+// in the export, and only the final blit scales down to the panel, so the
+// numbers above are what the preview pays too, not a fraction of them. A
+// Lanczos-2 or 2.5 kernel is much cheaper (1.0 and 1.4 ms) but scored 47.98 and
+// 49.73 dB, next to plain bilinear's 47.31, so it was rejected. A two-pass
+// separable version through a scratch target would cut it to about 24 taps, but
+// only holds for an axis-aligned layer and would need a scratch target inside
+// the effect pipeline; it was not built because the one-pass cost is inside the
+// 4 ms target on a fast and a slow GPU state. It is the next step if several
+// 4K layers ever have to play at once.
 //
 // BOTH FILTERS RUN ON THE ENCODED PICTURE, NOT ON LIGHT. The sRGB texture
 // decodes to linear light on every fetch, and filtering that light was the
@@ -371,15 +392,40 @@ vec3 ditherPm(vec3 pm, float a, float on, vec2 p, float seed) {
 // kernel is stretched by that much and every source texel inside it contributes,
 // which is what removes the aliasing a mip lookup or a 2-tap filter leaves. The
 // footprint comes from the screen-space derivative of the texel position, so it
-// is right for a preview canvas smaller than the sequence raster and for a
-// rotated layer (one isotropic number, the larger axis). To bound the tap count,
-// the filter reads the mip level that leaves a remaining footprint between 1 and
-// 2 texels per pixel, so it never needs more than about 12x12 taps whatever the
-// shrink. Shrink has NO ring clamp (the 4K row scores 52.12 without
-// one; a clamp to the taps' range was not measured). Reading the mip
-// level nearest the footprint (a coarser level and fewer taps) was tried and
-// lost 11 dB on the 4K row, because the box filter that builds the chain is
-// the very softness this replaces, so the level is the one that leaves 1 to 2.
+// is right for a rotated layer too (one isotropic number, the larger axis). To
+// bound the tap count, the filter reads the mip level that leaves a remaining
+// footprint between 1 and 2 texels per pixel, so it never needs more than about
+// 12x12 taps whatever the shrink (shrinkPlan() mirrors that arithmetic for the
+// tests). Reading the mip level nearest the footprint (a coarser level and fewer
+// taps) was tried and lost 11 dB on the 4K row, because the box filter that
+// builds the chain is the very softness this replaces, so the level is the one
+// that leaves 1 to 2.
+//
+// Shrink clamps its result to the range of the taps it read, so a hard edge (a
+// caption, screen-recording text) cannot ring past what the picture holds.
+// Measured against no clamp: natural 4K row 52.06 against 52.12 dB, worst-case
+// 4K row 26.78 either way, about 0.15 ms dearer. The 0.06 dB is the price of
+// "no halo by construction", as it is for enlarge.
+//
+// ALPHA. Both filters weight each tap's colour by its alpha and divide by the
+// filtered alpha at the end (premultiplied filtering), so a see-through texel,
+// whose stored colour is meaningless, cannot bleed a dark fringe into a caption
+// or title edge. For an opaque source (alpha 1 everywhere) it is the same
+// arithmetic as before. The straight-alpha fetch the old paths did is gone from
+// the resize variants only; the linear variant is untouched.
+//
+// WHY THE SEQUENCE SCALE IS THE RIGHT GATE. Layers draw into FBOs the size of the
+// SEQUENCE raster, in preview and export alike; only the last blit scales to the
+// panel. So the scale layerFilter() reads is the scale the layer is really drawn
+// at, and a small preview panel does not turn an enlarged layer into a minified
+// one at this stage (the blit's own downscale is a separate pass).
+//
+// THE 1.0X CONTROL OF quality.mjs PRINTS FAIL (99.283 % identical, 69.58 dB) AND
+// DID BEFORE THIS CHANGE: the same figures came from the tree before the resize
+// filters. Its renderer has no 16-bit composite and no export path, so one code
+// in a few thousand pixels differs. resize-gates.mjs checks the same thing
+// against the pipeline's own 1:1 output: 14864 pixels differ by one code, before
+// and after, and the 'linear' program text is byte-identical to the old one.
 //
 // Taps are texelFetch, not texture(): they have to be the raw texels, not what
 // the LINEAR filter or the mip chain would hand back.
@@ -409,11 +455,12 @@ float olpLanczos(float x, float a) {
 // stand-in for the sRGB curve) and olpDecode puts light back. See the note above.
 vec4 olpFetch(sampler2D tex, vec2 p, int lvl) {
   vec4 s = texelFetch(tex, ivec2(p), lvl);
-  return vec4(sqrt(s.rgb), s.a);
+  return vec4(sqrt(s.rgb) * s.a, s.a);
 }
 vec4 olpDecode(vec4 e) {
-  vec3 c = clamp(e.rgb, 0.0, 1.0);
-  return vec4(c * c, clamp(e.a, 0.0, 1.0));
+  float a = clamp(e.a, 0.0, 1.0);
+  vec3 c = clamp(e.rgb / max(e.a, 1e-4), 0.0, 1.0);
+  return vec4(c * c, a);
 }
 
 // The window of texels this layer may read at a given mip level.
@@ -489,12 +536,38 @@ float olpFootprint(sampler2D tex, vec2 uv) {
 }
 `
 
+/** Lobes of the SHRINK kernel. The shader constant is built from this. */
+export const SHRINK_LOBES = 3
+/** Tap cap per axis of the shrink kernel (the GLSL array size). */
+export const SHRINK_MAX_TAPS = 26
+/**
+ * The widest kernel stretch a level may be left with. Mip levels keep it under
+ * 2; it only grows past that on a texture that has no mip chain.
+ */
+export const SHRINK_MAX_STRETCH = 4
+
+/**
+ * What the shrink shader decides for one pixel, as plain arithmetic: the mip
+ * level it reads, the kernel stretch left on that level, and the taps per axis.
+ * This is a MIRROR of the first lines of olpShrink, kept here so a GPU-free test
+ * can pin the formulas; the lobes, tap cap and stretch cap are the very constants
+ * the shader text is built from, so those cannot drift.
+ *
+ * @param foot  texels of level 0 per destination pixel
+ * @param top   the highest mip level the texture has (0 when it has no chain)
+ */
+export function shrinkPlan(foot: number, top: number): { level: number; stretch: number; taps: number } {
+  const level = Math.min(Math.max(Math.floor(Math.log2(Math.max(foot, 1))), 0), top)
+  const stretch = Math.min(Math.max(foot / 2 ** level, 1), SHRINK_MAX_STRETCH)
+  const taps = Math.min(Math.floor(2 * SHRINK_LOBES * stretch) + 1, SHRINK_MAX_TAPS)
+  return { level, stretch, taps }
+}
+
 const SHRINK_GLSL = `
-// The widest kernel stretch a level may be left with. Mip levels keep it under
-// 2; it only grows past that on a texture that has no mip chain.
-const float OLP_MAX_STRETCH = 4.0;
-const int OLP_MAX_TAPS = 26;
-const float OLP_SHRINK_LOBES = 3.0;
+const float OLP_MAX_STRETCH = ${SHRINK_MAX_STRETCH.toFixed(1)};
+const int OLP_MAX_TAPS = ${SHRINK_MAX_TAPS};
+const float OLP_SHRINK_LOBES = ${SHRINK_LOBES.toFixed(1)};
+const float OLP_SHRINK_RING = 1.0;
 
 vec4 olpShrink(sampler2D tex, vec2 uv, vec4 rect, float foot) {
   vec2 size0 = vec2(textureSize(tex, 0));
@@ -517,6 +590,8 @@ vec4 olpShrink(sampler2D tex, vec2 uv, vec4 rect, float foot) {
   }
 
   vec4 acc = vec4(0.0);
+  vec4 lom = vec4(1.0);
+  vec4 him = vec4(0.0);
   float wsum = 0.0;
   for (int j = 0; j < OLP_MAX_TAPS; j++) {
     if (j >= n) break;
@@ -528,6 +603,8 @@ vec4 olpShrink(sampler2D tex, vec2 uv, vec4 rect, float foot) {
       if (i >= n) break;
       vec2 p = clamp(vec2(first.x + float(i), first.y + float(j)), lo, hi);
       vec4 s = olpFetch(tex, p, lvl);
+      lom = min(lom, s);
+      him = max(him, s);
       row += s * wx[i];
       rsum += wx[i];
     }
@@ -535,7 +612,7 @@ vec4 olpShrink(sampler2D tex, vec2 uv, vec4 rect, float foot) {
     wsum += rsum * wyj;
   }
   acc /= wsum;
-  return olpDecode(acc);
+  return olpDecode(mix(acc, clamp(acc, lom, him), OLP_SHRINK_RING));
 }
 `
 

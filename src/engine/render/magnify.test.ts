@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { isHdRaster } from '../export/messages'
-import { buildLayerFs, ENLARGE_MIN_SCALE, layerFilter, SHRINK_MAX_SCALE } from './glRenderer'
+import {
+  buildLayerFs,
+  ENLARGE_MIN_SCALE,
+  layerFilter,
+  SHRINK_LOBES,
+  SHRINK_MAX_SCALE,
+  SHRINK_MAX_STRETCH,
+  SHRINK_MAX_TAPS,
+  shrinkPlan,
+} from './glRenderer'
 import { computeQuad, cropUV, quadScale } from './mat'
 import { defaultTransform } from '../types'
 import type { ResolvedTransform } from './types'
@@ -221,5 +230,78 @@ describe('the layer shader carries the filter only in the variant that needs it'
   it('both resize filters clamp their taps into the crop window', () => {
     expect(enl).toContain('clamp(base + vec2(float(i) - 2.0, float(j) - 2.0), lo, hi)')
     expect(shr).toContain('clamp(vec2(first.x + float(i), first.y + float(j)), lo, hi)')
+  })
+
+  it('the shrink kernel clamps its result to the range of the taps it read', () => {
+    expect(shr).toContain('lom = min(lom, s);')
+    expect(shr).toContain('clamp(acc, lom, him)')
+  })
+
+  it('both filters work on premultiplied taps, so a transparent texel never bleeds its colour', () => {
+    for (const fs of [enl, shr]) {
+      expect(fs).toContain('sqrt(s.rgb) * s.a')
+      expect(fs).toContain('e.rgb / max(e.a, 1e-4)')
+    }
+  })
+
+  it('builds the shrink constants from the exported ones, so the plan test pins the shader', () => {
+    expect(shr).toContain(`const float OLP_SHRINK_LOBES = ${SHRINK_LOBES.toFixed(1)};`)
+    expect(shr).toContain(`const int OLP_MAX_TAPS = ${SHRINK_MAX_TAPS};`)
+    expect(shr).toContain(`const float OLP_MAX_STRETCH = ${SHRINK_MAX_STRETCH.toFixed(1)};`)
+  })
+})
+
+// The arithmetic at the top of olpShrink, mirrored so it can be checked without a GPU.
+describe('shrinkPlan: the mip level and tap count the shrink shader picks', () => {
+  it('reads level 0 and stretches the kernel by the footprint for 4K into the Phone frame', () => {
+    const p = shrinkPlan(1 / 0.55, 11)
+    expect(p.level).toBe(0)
+    expect(p.stretch).toBeCloseTo(1.818, 3)
+    expect(p.taps).toBe(11)
+  })
+
+  it('always leaves a stretch of 1 to 2 when the texture has a mip chain', () => {
+    for (let foot = 1; foot <= 64; foot *= 1.37) {
+      const p = shrinkPlan(foot, 12)
+      expect(p.stretch).toBeGreaterThanOrEqual(1)
+      expect(p.stretch).toBeLessThan(2.0000001)
+    }
+  })
+
+  it('never needs more than 13 taps an axis with a chain, however hard the shrink', () => {
+    for (const foot of [1.2, 2, 3.9, 8, 31, 200]) expect(shrinkPlan(foot, 12).taps).toBeLessThanOrEqual(13)
+  })
+
+  it('without a mip chain the stretch is capped and the taps stay inside the array', () => {
+    const p = shrinkPlan(40, 0)
+    expect(p.level).toBe(0)
+    expect(p.stretch).toBe(SHRINK_MAX_STRETCH)
+    expect(p.taps).toBeLessThanOrEqual(SHRINK_MAX_TAPS)
+  })
+
+  it('never reads a level the texture does not have', () => {
+    expect(shrinkPlan(16, 2).level).toBe(2)
+  })
+
+  it('a Lanczos kernel stretched by that much sums to 1 once normalised and reaches 3 stretches', () => {
+    const lanczos = (x: number, a: number): number => {
+      x = Math.abs(x)
+      if (x >= a) return 0
+      if (x < 1e-4) return 1
+      const px = Math.PI * x
+      return (a * Math.sin(px) * Math.sin(px / a)) / (px * px)
+    }
+    for (const foot of [1.3, 1.818, 2.5]) {
+      const { stretch, taps } = shrinkPlan(foot, 12)
+      const pos = 100.37
+      const first = Math.ceil(pos - SHRINK_LOBES * stretch)
+      const ws = Array.from({ length: taps }, (_, i) => lanczos((first + i - pos) / stretch, SHRINK_LOBES))
+      const sum = ws.reduce((a, b) => a + b, 0)
+      expect(sum).toBeGreaterThan(0)
+      expect(ws.map((w) => w / sum).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 10)
+      // The window covers the whole support: the next tap past it is outside.
+      expect(lanczos((first + taps - pos) / stretch, SHRINK_LOBES)).toBe(0)
+      expect(lanczos((first - 1 - pos) / stretch, SHRINK_LOBES)).toBe(0)
+    }
   })
 })
