@@ -3,16 +3,27 @@
 // the log says. Built on small made up days, so every figure here can be checked by hand.
 
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { buildReport, dayOf, formatReport, fmtDur, IDLE_CAP_MS, main, median, parseLine, readUsage, scanCatalog } from './usage-report.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCRIPT = join(HERE, 'usage-report.mjs')
 const REPO_SRC = join(HERE, '..', 'src')
+
+// Every temp folder a test makes is removed when the file is done, so runs do not pile up in Temp.
+const made = []
+const tempDir = (prefix) => {
+  const d = mkdtempSync(join(tmpdir(), prefix))
+  made.push(d)
+  return d
+}
+afterAll(() => {
+  for (const d of made) rmSync(d, { recursive: true, force: true })
+})
 
 const DAY1 = new Date(2026, 9, 4, 10, 0, 0).getTime()
 const DAY2 = new Date(2026, 9, 5, 14, 0, 0).getTime()
@@ -32,7 +43,7 @@ function run(start, gap, items, base = {}) {
 const lines = (events) => events.map((e) => JSON.stringify(e)).join('\n') + '\n'
 
 function folderWith(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'olp-report-'))
+  const dir = tempDir('olp-report-')
   for (const [name, events] of Object.entries(files)) writeFileSync(join(dir, name), typeof events === 'string' ? events : lines(events))
   return dir
 }
@@ -172,7 +183,7 @@ describe('what is never used', () => {
   })
 
   it('reads the offer off a small source tree, and ignores tests and the splash', () => {
-    const src = mkdtempSync(join(tmpdir(), 'olp-src-'))
+    const src = tempDir('olp-src-')
     mkdirSync(join(src, 'splash'))
     writeFileSync(
       join(src, 'App.tsx'),
@@ -396,7 +407,7 @@ describe('run from the command line', () => {
 
   it('gives the same report from a copy of the folder as from the folder, and writes nothing', () => {
     const dir = folderWith(files)
-    const copy = join(mkdtempSync(join(tmpdir(), 'olp-copy-')), 'Usage log copy')
+    const copy = join(tempDir('olp-copy-'), 'Usage log copy')
     cpSync(dir, copy, { recursive: true })
     const before = snapshot(copy)
     const a = execFileSync(process.execPath, [SCRIPT, dir, '--no-catalog'], { encoding: 'utf8' })

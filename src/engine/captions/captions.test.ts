@@ -582,7 +582,7 @@ describe('rules compose instead of fighting', () => {
         expect(mine[mine.length - 1]!.startS - mine[0]!.startS).toBeLessThanOrEqual(o.maxOnScreenS - o.minDurS + 1e-9)
       }
     }
-  })
+  }, 30_000) // about 3 s on its own; the full run shares the CPU, so the 5 s default was too tight
 
   it('a pause of any length over maxGapS breaks, even when every soft rule wants the pair', () => {
     // His words, 2026-09-28: "sometimes I just take a big pause between the

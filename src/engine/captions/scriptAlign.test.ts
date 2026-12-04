@@ -302,8 +302,10 @@ describe('alignScript', () => {
     const ms = performance.now() - t0
     expect(out).toHaveLength(500)
     expect(out[250]!.startS).toBeCloseTo(heard[250]!.startS, 9)
-    expect(ms).toBeLessThan(2000)
-  })
+    // About 1.2 s on its own; the full run shares the CPU with 450 other files and has read 2.2 s.
+    // 6 s still catches the blow up this guards against, without failing on a busy machine.
+    expect(ms).toBeLessThan(6000)
+  }, 30_000)
 })
 
 describe('keepHitTakes', () => {
