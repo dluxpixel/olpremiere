@@ -377,3 +377,141 @@ describe('the captions', () => {
     expect(named(seq, CAPTION_TRACK_NAME)).toBeUndefined()
   })
 })
+
+describe('the gym reel: a clip he picked, and full frame cards', () => {
+  const card = (i: number): MediaAsset =>
+    asset(`card${i}`, { name: `card${i}.png`, kind: 'image', durationS: 0, hasAudio: false })
+  /** One 33 s shot of the clip he picked, and the cards the plan names. */
+  function gym(clipS: number, overlays: ReelPlan['overlays'], extra: (plan: ReelPlan) => void = () => {}) {
+    const plan: ReelPlan = {
+      ...loadPlan(),
+      duration: 33,
+      clips: [{ id: 'clip', path: 'D:/picked/IMG_1.MOV' }],
+      timeline: [{ clip: 'clip', src_in: 0, src_out: 33, at: 0 }],
+      titles: [],
+      captions: [],
+      overlays,
+    }
+    extra(plan)
+    const project = newReelPlanProject(plan, 'Gym reel')
+    return applyReelPlan(activeSequence(project), plan, { clip: asset('picked', { durationS: clipS }) }, {
+      overlays: (overlays ?? []).map((_, i) => card(i)),
+      loopClips: new Set(['clip']),
+    })
+  }
+  const cards: ReelPlan['overlays'] = [
+    { path: 'D:/c/card1.png', at: 0, dur: 4 },
+    { path: 'D:/c/card2.png', at: 4, dur: 2.5 },
+    { path: 'D:/c/card3.png', at: 6.5, dur: 26.5 },
+  ]
+  const pieces = (seq: Sequence) =>
+    videoTracks(seq)[0].clips.map((c) => [+c.startS.toFixed(6), +(c.outS - c.inS).toFixed(6), c.inS])
+
+  it('loops a picked clip that is shorter than the shot, back to back, to the end of the reel', () => {
+    const { seq, warnings } = gym(10, [])
+    expect(pieces(seq)).toEqual([
+      [0, 10, 0],
+      [10, 10, 0],
+      [20, 10, 0],
+      [30, 3, 0],
+    ])
+    expect(seq.durationS).toBeCloseTo(33, 6)
+    expect(warnings).toEqual([])
+  })
+
+  it('gives every loop its own linked sound on A1', () => {
+    const { seq } = gym(10, [])
+    const v = videoTracks(seq)[0].clips
+    const a = audioTracks(seq)[0].clips
+    expect(a).toHaveLength(4)
+    expect(new Set(v.map((c) => c.linkId)).size).toBe(4)
+    expect(a.map((c) => c.linkId)).toEqual(v.map((c) => c.linkId))
+  })
+
+  it('trims a picked clip that is longer than the shot to the out point', () => {
+    expect(pieces(gym(60, []).seq)).toEqual([[0, 33, 0]])
+  })
+
+  it('loops from the plan in point', () => {
+    const { seq } = gym(10, [], (p) => {
+      p.timeline = [{ clip: 'clip', src_in: 4, src_out: 37, at: 0 }]
+      p.duration = 33
+    })
+    // 6 s of clip from 4 s on, again and again: 33 s is five plays and 3 s of a sixth.
+    expect(pieces(seq).map((p) => p[1])).toEqual([6, 6, 6, 6, 6, 3])
+    expect(pieces(seq).every((p) => p[2] === 4)).toBe(true)
+  })
+
+  it('still cuts a clip the plan named short, with a warning, and does not loop it', () => {
+    const plan = loadPlan()
+    const project = newReelPlanProject(plan, 'x')
+    const { seq, warnings } = applyReelPlan(activeSequence(project), plan, assetsFor(plan, { durationS: 4 }), {
+      loopClips: new Set(),
+    })
+    expect(videoTracks(seq)[0].clips.length).toBeLessThanOrEqual(4)
+    expect(warnings.some((w) => /cut short/.test(w))).toBe(true)
+  })
+
+  it('lays each card on the track just above V1, at its time and for its length, filling the frame', () => {
+    const { seq, warnings } = gym(40, cards)
+    const v2 = videoTracks(seq)[1]
+    expect(v2.clips.map((c) => [c.assetId, +c.startS.toFixed(6), +(c.outS - c.inS).toFixed(6)])).toEqual([
+      ['card0', 0, 4],
+      ['card1', 4, 2.5],
+      ['card2', 6.5, 26.5],
+    ])
+    for (const c of v2.clips) {
+      expect(c.transform.scale).toBe(1)
+      expect([c.transform.x, c.transform.y]).toEqual([0, 0])
+    }
+    expect(warnings).toEqual([])
+  })
+
+  it('puts titles above the cards, never under one', () => {
+    const plan = loadPlan()
+    plan.overlays = [{ path: 'D:/c/card1.png', at: 0, dur: 14.2 }]
+    const project = newReelPlanProject(plan, 'x')
+    const { seq } = applyReelPlan(activeSequence(project), plan, assetsFor(plan), { overlays: [card(0)] })
+    const vts = videoTracks(seq)
+    const cardTrack = vts.findIndex((t) => t.clips.some((c) => c.assetId === 'card0'))
+    const titleIdx = vts.map((t, i) => (t.clips.some((c) => c.title) ? i : -1)).filter((i) => i >= 0)
+    expect(cardTrack).toBe(1)
+    expect(titleIdx.length).toBeGreaterThan(0)
+    for (const i of titleIdx) expect(i).toBeGreaterThan(cardTrack)
+  })
+
+  it('stacks two cards that are on screen together on two tracks', () => {
+    const { seq } = gym(40, [
+      { path: 'D:/c/a.png', at: 0, dur: 5 },
+      { path: 'D:/c/b.png', at: 2, dur: 5 },
+    ])
+    const vts = videoTracks(seq)
+    expect(vts[1].clips.map((c) => c.assetId)).toEqual(['card0'])
+    expect(vts[2].clips.map((c) => c.assetId)).toEqual(['card1'])
+  })
+
+  it('cuts a card at the end of the reel, and leaves out one that starts after it', () => {
+    const { seq, warnings } = gym(40, [
+      { path: 'D:/c/a.png', at: 30, dur: 10 },
+      { path: 'D:/c/b.png', at: 34, dur: 2 },
+    ])
+    expect(videoTracks(seq)[1].clips.map((c) => +(c.outS - c.inS).toFixed(6))).toEqual([3])
+    expect(warnings).toEqual(['Overlay 2 starts after the end of the reel, so it was left out.'])
+  })
+
+  it('refuses a plan overlay that has no media', () => {
+    const plan = loadPlan()
+    plan.overlays = [{ path: 'D:/c/card1.png', at: 0, dur: 2 }]
+    const project = newReelPlanProject(plan, 'x')
+    expect(() => applyReelPlan(activeSequence(project), plan, assetsFor(plan))).toThrow(/overlay 0/)
+  })
+
+  it('a plan without overlays builds exactly as before', () => {
+    const plan = loadPlan()
+    const project = newReelPlanProject(plan, 'x')
+    const a = applyReelPlan(activeSequence(project), plan, assetsFor(plan))
+    const b = applyReelPlan(activeSequence(project), plan, assetsFor(plan), { overlays: [], loopClips: new Set() })
+    const shape = (s: Sequence) => s.tracks.map((t) => [t.kind, t.clips.map((c) => [c.startS, c.inS, c.outS, c.assetId])])
+    expect(shape(b.seq)).toEqual(shape(a.seq))
+  })
+})

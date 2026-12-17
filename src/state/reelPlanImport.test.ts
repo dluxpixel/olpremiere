@@ -77,6 +77,33 @@ function planAnswer(): ReelPlanImportResult {
     plan,
     fileName: 'reel-plan.json',
     files: plan.clips.map((c) => ({ id: c.id, name: `${c.id}.mp4`, size: 10, mime: 'video/mp4' })),
+    overlays: [],
+  }
+}
+
+/** The gym reel: one clip he picks ("ask"), one 33 s shot, and two full frame cards. */
+function gymAnswer(): ReelPlanImportResult {
+  const plan: ReelPlan = {
+    ...loadPlan(),
+    duration: 33,
+    clips: [{ id: 'clip', path: 'D:/picked/IMG_1.MOV' }],
+    timeline: [{ clip: 'clip', src_in: 0, src_out: 33, at: 0 }],
+    titles: [],
+    captions: [],
+    overlays: [
+      { path: 'D:/cards/card1.png', at: 0, dur: 4 },
+      { path: 'D:/cards/card2.png', at: 4, dur: 29 },
+    ],
+  }
+  return {
+    status: 'plan',
+    plan,
+    fileName: 'reel-plan.json',
+    files: [{ id: 'clip', name: 'IMG_1.MOV', size: 10, mime: 'video/quicktime', chosen: true }],
+    overlays: [
+      { id: 'overlay-0', name: 'card1.png', size: 10, mime: 'image/png' },
+      { id: 'overlay-1', name: 'card2.png', size: 10, mime: 'image/png' },
+    ],
   }
 }
 
@@ -265,6 +292,53 @@ describe('a reel plan that finishes', () => {
     // The media import is asked to stay quiet: no success toast of its own.
     expect(h.importFiles).toHaveBeenCalledWith(expect.any(Array), { quiet: true })
     expect(toasts).toEqual([{ message: 'Built “reel-plan” from the reel plan: 4 shots', kind: 'success', action: undefined }])
+  })
+
+  it('the gym reel: reads and imports the cards with the clip, loops the picked clip, lays the cards above it', async () => {
+    const api = shell(async () => gymAnswer())
+    // The picked clip is 10 s long; the cards come in as the last two files.
+    h.importFiles.mockImplementation(async (files) => {
+      const live = useStore.getState().project
+      const made = files.map(
+        (f, i): MediaAsset => ({
+          id: `a${i}`,
+          name: f.name,
+          kind: f.type.startsWith('image/') ? 'image' : 'video',
+          blobKey: `blob/a${i}`,
+          durationS: f.type.startsWith('image/') ? 0 : 10,
+          width: 1080,
+          height: 1920,
+          hasAudio: !f.type.startsWith('image/'),
+          hasVideo: true,
+        }),
+      )
+      useStore.setState({ project: { ...live, assets: { ...live.assets, ...Object.fromEntries(made.map((a) => [a.id, a])) } } })
+      return made.map((a) => a.id)
+    })
+
+    await importReelPlan()
+
+    expect(api.reelPlanReadClip.mock.calls.map((c) => c[0])).toEqual(['clip', 'overlay-0', 'overlay-1'])
+    const files = h.importFiles.mock.calls[0][0]
+    expect(files.map((f) => f.type)).toEqual(['video/quicktime', 'image/png', 'image/png'])
+    const p = useStore.getState().project
+    const seq = p.sequences[p.activeSequenceId]
+    const [v1, v2] = seq.tracks.filter((t) => t.kind === 'video')
+    // 33 s from a 10 s clip: three whole plays and 3 s of a fourth, back to back.
+    expect(v1.clips.map((c) => [c.startS, c.outS - c.inS])).toEqual([
+      [0, 10],
+      [10, 10],
+      [20, 10],
+      [30, 3],
+    ])
+    expect(v2.clips.map((c) => [c.assetId, c.startS, c.outS - c.inS])).toEqual([
+      ['a1', 0, 4],
+      ['a2', 4, 29],
+    ])
+    expect(seq.durationS).toBeCloseTo(33, 6)
+    expect(toasts).toEqual([
+      { message: 'Built “reel-plan” from the reel plan: 1 shot and 2 cards', kind: 'success', action: undefined },
+    ])
   })
 
   it('a save that fails after the build: the built edit stays open, nothing deleted, no "built" toast', async () => {

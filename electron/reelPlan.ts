@@ -17,8 +17,12 @@ export const REEL_FRAME = { w: 1080, h: 1920 } as const
  */
 export const REEL_SAFE_RECT: readonly [number, number, number, number] = [60, 250, 900, 1250]
 
+/** A clip path that means "ask him": main opens a video file dialog for that clip. */
+export const REEL_PLAN_ASK = 'ask'
+
 export interface ReelPlanClip {
   id: string
+  /** A full path on a drive, or "ask" for a clip he picks when the plan is imported. */
   path: string
   /** What ffprobe reported. Informational: the decoder already honors the file's own flag. */
   rotation?: number
@@ -45,6 +49,13 @@ export interface ReelPlanWord {
   dur: number
 }
 
+/** A full frame 1080 x 1920 transparent PNG laid over the picture from `at` for `dur` seconds. */
+export interface ReelPlanOverlay {
+  path: string
+  at: number
+  dur: number
+}
+
 export interface ReelPlanAudio {
   music: string | null
   beats: number[]
@@ -61,6 +72,8 @@ export interface ReelPlan {
   timeline: ReelPlanShot[]
   titles: ReelPlanTitle[]
   captions: ReelPlanWord[]
+  /** Optional: a plan without it imports as before. */
+  overlays?: ReelPlanOverlay[]
   audio: ReelPlanAudio
 }
 
@@ -212,6 +225,27 @@ export function validateReelPlan(raw: unknown): ReelPlanCheck {
       if (!isNum(w.dur)) bad(`${at}: dur must be a number.`)
       else if (w.dur <= 0) bad(`${at}: dur must be above 0.`)
     })
+  }
+
+  // ---- overlays (optional) ----
+  if (raw.overlays !== undefined) {
+    if (!Array.isArray(raw.overlays)) {
+      bad('overlays must be a list when it is present.')
+    } else {
+      raw.overlays.forEach((o: unknown, i: number) => {
+        const at = `overlays[${i}]`
+        if (!isObj(o)) {
+          bad(`${at}: must be an object.`)
+          return
+        }
+        if (!isStr(o.path) || o.path.trim().length === 0) bad(`${at}: path must be a non-empty string.`)
+        else if (!/\.png$/i.test(o.path)) bad(`${at}: must be a .png file: ${shown(o.path)}`)
+        if (!isNum(o.at)) bad(`${at}: at must be a number.`)
+        else if (o.at < 0) bad(`${at}: at must be 0 or more.`)
+        if (!isNum(o.dur)) bad(`${at}: dur must be a number.`)
+        else if (o.dur <= 0) bad(`${at}: dur must be above 0.`)
+      })
+    }
   }
 
   // ---- audio ----

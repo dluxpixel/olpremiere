@@ -225,3 +225,52 @@ describe('a bad plan is refused', () => {
     for (const m of problemsOf(p)) expect(m).not.toMatch(dashes)
   })
 })
+
+describe('the gym reel additions', () => {
+  it('takes "ask" as a clip path', () => {
+    const p = good()
+    p.clips[0].path = 'ask'
+    expect(validateReelPlan(p).ok).toBe(true)
+  })
+
+  it('takes a plan with overlays, and one without the key at all', () => {
+    const p = good()
+    p.overlays = [
+      { path: 'D:/cards/card1.png', at: 0, dur: 4 },
+      { path: 'D:/cards/CARD2.PNG', at: 4, dur: 2.5 },
+    ]
+    const r = validateReelPlan(p)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.plan.overlays).toHaveLength(2)
+    expect(validateReelPlan(good()).ok).toBe(true)
+  })
+
+  it('names every bad overlay, not just the first, with the rest of the plan problems', () => {
+    const p = good()
+    p.version = 2
+    p.overlays = [
+      { path: 'D:/cards/card1.jpg', at: 0, dur: 4 },
+      { path: '', at: -1, dur: 0 },
+      'card3.png',
+      { path: 'D:/cards/card4.png', at: 'soon', dur: 1 },
+    ]
+    const problems = problemsOf(p)
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^version/),
+        expect.stringMatching(/^overlays\[0\]: must be a \.png/),
+        expect.stringMatching(/^overlays\[1\]: path/),
+        expect.stringMatching(/^overlays\[1\]: at must be 0 or more/),
+        expect.stringMatching(/^overlays\[1\]: dur must be above 0/),
+        expect.stringMatching(/^overlays\[2\]: must be an object/),
+        expect.stringMatching(/^overlays\[3\]: at must be a number/),
+      ]),
+    )
+  })
+
+  it('refuses overlays that are not a list', () => {
+    const p = good()
+    p.overlays = { path: 'D:/a.png' }
+    expect(problemsOf(p)).toEqual(['overlays must be a list when it is present.'])
+  })
+})

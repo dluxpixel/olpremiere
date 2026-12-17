@@ -10,13 +10,15 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   /** What the fake file dialog answers, and what it was asked. */
   answer: { canceled: false, filePaths: [] as string[] },
+  /** Answers for the dialogs after it, in order (the clip pickers). */
+  then: [] as { canceled: boolean; filePaths: string[] }[],
   asked: [] as unknown[],
 }))
 vi.mock('electron', () => ({
   dialog: {
     showOpenDialog: async (...args: unknown[]) => {
       h.asked.push(args[args.length - 1])
-      return h.answer
+      return h.asked.length === 1 ? h.answer : (h.then.shift() ?? { canceled: true, filePaths: [] })
     },
   },
 }))
@@ -47,6 +49,7 @@ function writePlan(edit?: (plan: ReturnType<typeof fixture>) => void): string {
 beforeEach(() => {
   dir = mkdtempSync(path.join(root, 'plan-'))
   h.asked = []
+  h.then = []
   h.answer = { canceled: false, filePaths: [] }
 })
 
@@ -267,5 +270,121 @@ describe('reading a clip back', () => {
     expect((await importReelPlanFromPath(second)).status).toBe('plan')
     await expect(readReelClip('c2', 0, 1)).rejects.toThrow(/Refused/)
     await expect(readReelClip('c1', 0, 1)).resolves.toBeInstanceOf(ArrayBuffer)
+  })
+})
+
+describe('the gym reel: a clip he picks, and overlay cards', () => {
+  /** A real file in this test's folder, by name. */
+  const real = (name: string, bytes = `bytes of ${name}`): string => {
+    const p = path.join(dir, name)
+    writeFileSync(p, Buffer.from(bytes))
+    return p
+  }
+  /** One "ask" clip and the overlays given. */
+  function gymPlan(overlays: { path: string; at: number; dur: number }[]): string {
+    return writePlan((p) => {
+      p.duration = 33
+      p.clips = [{ id: 'clip', path: 'ask' }]
+      p.timeline = [{ clip: 'clip', src_in: 0, src_out: 33, at: 0 }]
+      p.titles = []
+      p.captions = []
+      p.overlays = overlays
+    })
+  }
+
+  it('opens a video dialog for an "ask" clip and uses the file he picks', async () => {
+    const picked = real('IMG_9.MOV', 'picked clip')
+    h.answer = { canceled: false, filePaths: [gymPlan([])] }
+    h.then = [{ canceled: false, filePaths: [picked] }]
+    const r = await importReelPlan(null)
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips[0].path).toBe(picked)
+    expect(r.files).toEqual([{ id: 'clip', name: 'IMG_9.MOV', size: 11, mime: 'video/quicktime', chosen: true }])
+    const ask = h.asked[1] as { title: string; filters: { extensions: string[] }[] }
+    expect(ask.title).toBe('Pick the video for this reel')
+    expect(ask.filters[0].extensions).toEqual(expect.arrayContaining(['mp4', 'mov', 'm4v']))
+    expect(ask.filters[0].extensions).not.toContain('json')
+    expect(Buffer.from(await readReelClip('clip', 0, 11)).toString()).toBe('picked clip')
+  })
+
+  it('a dismissed clip dialog cancels the import, and nothing can be read', async () => {
+    h.answer = { canceled: false, filePaths: [gymPlan([])] }
+    h.then = [{ canceled: true, filePaths: [] }]
+    expect(await importReelPlan(null)).toEqual({ status: 'cancelled' })
+    await expect(readReelClip('clip', 0, 1)).rejects.toThrow(/Refused/)
+  })
+
+  it('refuses a picked file that is not a video the editor takes', async () => {
+    h.answer = { canceled: false, filePaths: [gymPlan([])] }
+    h.then = [{ canceled: false, filePaths: [real('notes.txt')] }]
+    const r = await importReelPlan(null)
+    expect(r.status).toBe('refused')
+    if (r.status === 'refused') expect(r.problems[0]).toMatch(/not a video file/)
+  })
+
+  it('asks nothing for a plan the validator refuses', async () => {
+    h.answer = { canceled: false, filePaths: [writePlan((p) => ((p.clips[0].path = 'ask'), (p.version = 9)))] }
+    expect((await importReelPlan(null)).status).toBe('refused')
+    expect(h.asked).toHaveLength(1)
+  })
+
+  it('hands back every overlay card and serves its bytes', async () => {
+    const c1 = real('card1.png', 'png one')
+    const c2 = real('card2.PNG', 'png two!')
+    h.answer = { canceled: false, filePaths: [gymPlan([{ path: c1, at: 0, dur: 4 }, { path: c2, at: 4, dur: 29 }])] }
+    h.then = [{ canceled: false, filePaths: [real('IMG_9.MOV')] }]
+    const r = await importReelPlan(null)
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.overlays).toEqual([
+      { id: 'overlay-0', name: 'card1.png', size: 7, mime: 'image/png' },
+      { id: 'overlay-1', name: 'card2.PNG', size: 8, mime: 'image/png' },
+    ])
+    expect(Buffer.from(await readReelClip('overlay-1', 0, 8)).toString()).toBe('png two!')
+  })
+
+  it('gives an overlay an id no clip of the plan has', async () => {
+    const card = real('card1.png')
+    const file = writePlan((p) => {
+      p.clips[0].id = 'overlay-0'
+      p.timeline = p.timeline.map((s: { clip: string }) => (s.clip === 'c1' ? { ...s, clip: 'overlay-0' } : s))
+      p.overlays = [{ path: card.replace(/\\/g, '/'), at: 0, dur: 1 }]
+    })
+    const r = await importReelPlanFromPath(file)
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.overlays[0].id).not.toBe('overlay-0')
+    expect(r.files.map((f) => f.id)).not.toContain(r.overlays[0].id)
+  })
+
+  it('refuses the WHOLE plan for a missing card, and names every missing card and clip', async () => {
+    const file = writePlan((p) => {
+      p.clips[1].path = path.join(dir, 'gone.MOV')
+      p.overlays = [
+        { path: path.join(dir, 'missing1.png'), at: 0, dur: 1 },
+        { path: real('here.png'), at: 1, dur: 1 },
+        { path: path.join(dir, 'missing2.png'), at: 2, dur: 1 },
+      ]
+    })
+    const r = await importReelPlanFromPath(file)
+    expect(r.status).toBe('refused')
+    if (r.status !== 'refused') return
+    expect(r.problems).toHaveLength(3)
+    expect(r.problems[0]).toMatch(/^clips\[1\]: the clip is missing/)
+    expect(r.problems[1]).toMatch(/^overlays\[0\]: the overlay is missing: .*missing1\.png/)
+    expect(r.problems[2]).toMatch(/^overlays\[2\]: the overlay is missing: .*missing2\.png/)
+    await expect(readReelClip('c1', 0, 1)).rejects.toThrow(/Refused/)
+  })
+
+  it('refuses a card on a share without looking at it', async () => {
+    const r = await importReelPlanFromPath(writePlan((p) => (p.overlays = [{ path: '\\\\host\\share\\card.png', at: 0, dur: 1 }])))
+    expect(r.status).toBe('refused')
+    if (r.status === 'refused') expect(r.problems).toEqual(['overlays[0]: the path must be a full path on a drive, not \\\\host\\share\\card.png'])
+  })
+
+  it('a plan without overlays hands back an empty list', async () => {
+    const r = await importReelPlanFromPath(writePlan())
+    expect(r.status === 'plan' && r.overlays).toEqual([])
   })
 })

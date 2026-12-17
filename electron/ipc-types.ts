@@ -216,6 +216,8 @@ export interface ReelPlanClipFile {
   size: number
   /** `video/mp4` and friends: the page probes a file by its type. */
   mime: string
+  /** He picked this clip himself (the plan said "ask"): it loops to fill its shot. */
+  chosen?: boolean
 }
 
 /**
@@ -224,7 +226,7 @@ export interface ReelPlanClipFile {
  * path) and nothing was approved. `cancelled` is the file dialog dismissed.
  */
 export type ReelPlanImportResult =
-  | { status: 'plan'; plan: ReelPlan; fileName: string; files: ReelPlanClipFile[] }
+  | { status: 'plan'; plan: ReelPlan; fileName: string; files: ReelPlanClipFile[]; overlays: ReelPlanClipFile[] }
   | { status: 'refused'; problems: string[] }
   | { status: 'cancelled' }
 

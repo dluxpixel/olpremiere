@@ -11,6 +11,12 @@
 //   the file's own rotation flag, so turning the picture again would double rotate it.
 //   It is read and left alone.
 // - `audio.music` and `audio.beats` are checked by the validator and not placed yet.
+//
+// What a plan adds on top (the gym reel, 2026-12-17)
+// - `overlays`: full frame transparent PNG cards, each on the tracks just above V1 for
+//   its own time; titles go above them.
+// - A clip he picked himself ("ask") loops back to back to fill its shot when it is
+//   shorter, and is trimmed to the out point when it is longer.
 
 import { REEL_FRAME, type ReelPlan, type ReelPlanTitle } from '../../electron/reelPlan'
 import { applyAppearanceToClip } from '../engine/anim/appearance'
@@ -196,15 +202,53 @@ const withTrackClips = (seq: Sequence, trackId: string, clips: Clip[]): Sequence
 const overlaps = (track: Track, clip: Clip): boolean =>
   track.clips.some((c) => c.startS < clipEndS(clip) - 1e-6 && clipEndS(c) > clip.startS + 1e-6)
 
+export interface ReelPlanExtras {
+  /** The media of each plan overlay, in plan order. Needed when the plan has overlays. */
+  overlays?: readonly MediaAsset[]
+  /**
+   * Clip ids he picked himself (the plan said "ask"). A shot of one of these that is
+   * longer than the file plays the file again, back to back, until the shot is full.
+   */
+  loopClips?: ReadonlySet<string>
+}
+
+/**
+ * Put clips on the video tracks above V1 from `fromIndex` up: each on the lowest one it
+ * does not overlap, a new track on top when none is free. Returns the track ids used.
+ */
+function placeAbove(seq: Sequence, clips: Clip[], fromIndex: number): { seq: Sequence; used: string[] } {
+  const ids = videoTracks(seq).slice(fromIndex).map((t) => t.id)
+  const used = new Set<string>()
+  for (const clip of [...clips].sort((a, b) => a.startS - b.startS)) {
+    let trackId = ids.find((id) => !overlaps(seq.tracks.find((t) => t.id === id)!, clip))
+    if (trackId === undefined) {
+      seq = addTrack(seq, 'video')
+      const vts = videoTracks(seq)
+      trackId = vts[vts.length - 1].id
+      ids.push(trackId)
+    }
+    used.add(trackId)
+    const track = seq.tracks.find((t) => t.id === trackId)!
+    seq = withTrackClips(seq, trackId, [...track.clips, clip].sort((a, b) => a.startS - b.startS))
+  }
+  return { seq, used: [...used] }
+}
+
 /**
  * Lay a checked plan out on `base` (an empty 9:16 sequence). `assets` is the media of
- * each plan clip, by the plan's clip id. Throws when a clip has no media: the caller
- * imports every clip first and does not get here otherwise.
+ * each plan clip, by the plan's clip id. Throws when a clip or an overlay has no media:
+ * the caller imports every file first and does not get here otherwise.
  */
-export function applyReelPlan(base: Sequence, plan: ReelPlan, assets: Readonly<Record<string, MediaAsset>>): ReelPlanBuild {
+export function applyReelPlan(
+  base: Sequence,
+  plan: ReelPlan,
+  assets: Readonly<Record<string, MediaAsset>>,
+  extras: ReelPlanExtras = {},
+): ReelPlanBuild {
   const fps = plan.fps
   const warnings: string[] = []
   const limitF = toFrame(plan.duration, fps)
+  const loopClips = extras.loopClips ?? new Set<string>()
   let seq: Sequence = { ...base, fps, width: REEL_FRAME.w, height: REEL_FRAME.h }
 
   // ---- the shots: V1, with their sound on A1 ----
@@ -223,6 +267,35 @@ export function applyReelPlan(base: Sequence, plan: ReelPlan, assets: Readonly<R
       warnings.push(`Shot ${i + 1} is shorter than one frame, so it was left out.`)
       return
     }
+    const pushPiece = (startF: number, pieceF: number): void => {
+      const placed: Clip = {
+        ...newClipFromAsset(asset, startF / fps),
+        inS: shot.src_in,
+        outS: shot.src_in + pieceF / fps,
+      }
+      const video = fitNewClipToFrame(placed, asset, seq)
+      if (plan.audio.keep_clip_audio && asset.hasAudio) {
+        // The app's own pair: the picture is video only, its sound sits on A1 linked to it.
+        const linkId = newId()
+        videoClips.push({ ...video, linkId })
+        audioClips.push({ ...placed, id: newId(), linkId })
+      } else if (!plan.audio.keep_clip_audio) {
+        videoClips.push({ ...video, ownAudioOff: true })
+      } else {
+        videoClips.push(video)
+      }
+    }
+    // A clip he picked for the reel that is shorter than its shot plays again, back to
+    // back, from the same in point, until the shot is full. A longer one is trimmed.
+    if (loopClips.has(shot.clip) && asset.durationS > 0) {
+      const room = Math.floor((asset.durationS - shot.src_in) * fps + 1e-6)
+      if (room < 1) {
+        warnings.push(`Shot ${i + 1} starts past the end of ${asset.name}, so it was left out.`)
+        return
+      }
+      for (let f = span.startF; f < span.endF; f += room) pushPiece(f, Math.min(room, span.endF - f))
+      return
+    }
     // Never ask a file for more than it has. A shot cut short leaves a gap, not a shift.
     if (asset.durationS > 0) {
       const room = Math.floor((asset.durationS - shot.src_in) * fps + 1e-6)
@@ -239,24 +312,36 @@ export function applyReelPlan(base: Sequence, plan: ReelPlan, assets: Readonly<R
         frames = room
       }
     }
-    const startS = span.startF / fps
-    const placed: Clip = { ...newClipFromAsset(asset, startS), inS: shot.src_in, outS: shot.src_in + frames / fps }
-    const video = fitNewClipToFrame(placed, asset, seq)
-    if (plan.audio.keep_clip_audio && asset.hasAudio) {
-      // The app's own pair: the picture is video only, its sound sits on A1 linked to it.
-      const linkId = newId()
-      videoClips.push({ ...video, linkId })
-      audioClips.push({ ...placed, id: newId(), linkId })
-    } else if (!plan.audio.keep_clip_audio) {
-      videoClips.push({ ...video, ownAudioOff: true })
-    } else {
-      videoClips.push(video)
-    }
+    pushPiece(span.startF, frames)
   })
   seq = withTrackClips(seq, v1.id, videoClips)
   if (a1) seq = withTrackClips(seq, a1.id, audioClips)
 
-  // ---- the titles: the tracks above V1, a new one when two are on screen at once ----
+  // ---- the overlays: full frame pictures on the tracks just above V1 ----
+  const planOverlays = plan.overlays ?? []
+  const overlayClips: Clip[] = []
+  planOverlays.forEach((o, i) => {
+    const asset = extras.overlays?.[i]
+    if (!asset) throw new Error(`reel plan: no media for overlay ${i}`)
+    const span = spanOf(o.at, o.dur, fps)
+    const endF = Math.min(span.endF, limitF)
+    if (endF <= span.startF) {
+      warnings.push(`Overlay ${i + 1} starts after the end of the reel, so it was left out.`)
+      return
+    }
+    const placed: Clip = { ...newClipFromAsset(asset, span.startF / fps), inS: 0, outS: (endF - span.startF) / fps }
+    overlayClips.push(fitNewClipToFrame(placed, asset, seq))
+  })
+  let titlesFrom = 1
+  if (overlayClips.length > 0) {
+    const placed = placeAbove(seq, overlayClips, 1)
+    seq = placed.seq
+    // The titles go above the highest overlay track, never under a card.
+    const vts = videoTracks(seq)
+    titlesFrom = Math.max(...placed.used.map((id) => vts.findIndex((t) => t.id === id))) + 1
+  }
+
+  // ---- the titles: the tracks above the overlays, a new one when two are on screen at once ----
   const titleLimit = (t: ReelPlanTitle, i: number): Clip | null => {
     const span = spanOf(t.at, t.dur, fps)
     const endF = Math.min(span.endF, limitF)
@@ -266,22 +351,8 @@ export function applyReelPlan(base: Sequence, plan: ReelPlan, assets: Readonly<R
     }
     return titleClipFor(t, { startF: span.startF, endF }, fps)
   }
-  const titles = plan.titles
-    .map((t, i) => titleLimit(t, i))
-    .filter((c): c is Clip => c !== null)
-    .sort((a, b) => a.startS - b.startS)
-  const titleTrackIds = videoTracks(seq).slice(1).map((t) => t.id)
-  for (const clip of titles) {
-    let trackId = titleTrackIds.find((id) => !overlaps(seq.tracks.find((t) => t.id === id)!, clip))
-    if (trackId === undefined) {
-      seq = addTrack(seq, 'video')
-      const vts = videoTracks(seq)
-      trackId = vts[vts.length - 1].id
-      titleTrackIds.push(trackId)
-    }
-    const track = seq.tracks.find((t) => t.id === trackId)!
-    seq = withTrackClips(seq, trackId, [...track.clips, clip].sort((a, b) => a.startS - b.startS))
-  }
+  const titles = plan.titles.map((t, i) => titleLimit(t, i)).filter((c): c is Clip => c !== null)
+  seq = placeAbove(seq, titles, titlesFrom).seq
 
   // ---- the captions: one per plan word, on the app's Captions track ----
   if (plan.captions.length > 0) {
@@ -326,8 +397,13 @@ export function applyReelPlan(base: Sequence, plan: ReelPlan, assets: Readonly<R
 }
 
 /** The sequence a project is being edited in, for callers that hold only the project. */
-export function applyReelPlanToProject(project: Project, plan: ReelPlan, assets: Readonly<Record<string, MediaAsset>>): { project: Project; warnings: string[] } {
+export function applyReelPlanToProject(
+  project: Project,
+  plan: ReelPlan,
+  assets: Readonly<Record<string, MediaAsset>>,
+  extras: ReelPlanExtras = {},
+): { project: Project; warnings: string[] } {
   const base = activeSequence(project)
-  const { seq, warnings } = applyReelPlan(base, plan, assets)
+  const { seq, warnings } = applyReelPlan(base, plan, assets, extras)
   return { project: { ...project, sequences: { ...project.sequences, [base.id]: seq } }, warnings }
 }

@@ -97,7 +97,9 @@ export async function importReelPlan(): Promise<void> {
       show(reelPlanRefusalMessage(answer.problems), 'danger')
       return
     }
-    const { plan, files, fileName } = answer
+    const { plan, files: clipList, overlays: overlayList = [], fileName } = answer
+    // The clips first, then the overlay cards: one read, one import, the ids in this order.
+    const files = [...clipList, ...overlayList]
 
     // The new project first: if the open edit cannot be put away (a collab room, a save
     // that failed, media still coming in) this says so BEFORE any clip is read.
@@ -139,12 +141,14 @@ export async function importReelPlan(): Promise<void> {
     const live = useStore.getState().project
     if (live.id !== project.id) throw new Error('the new project is no longer the open edit')
     const assets: Record<string, MediaAsset> = {}
-    files.forEach((f, i) => {
+    clipList.forEach((f, i) => {
       assets[f.id] = live.assets[ids[i]]
     })
+    const overlays = overlayList.map((_, i) => live.assets[ids[clipList.length + i]])
+    const loopClips = new Set(clipList.filter((f) => f.chosen).map((f) => f.id))
     const warnings: string[] = []
     useStore.getState().dispatch('Import reel plan', (p) => {
-      const built = applyReelPlanToProject(p, plan, assets)
+      const built = applyReelPlanToProject(p, plan, assets, { overlays, loopClips })
       warnings.push(...built.warnings)
       return built.project
     })
@@ -165,10 +169,12 @@ function describeResult(plan: ReelPlan, name: string, warnings: string[]): void 
   const show = useToasts.getState().show
   for (const w of warnings) console.warn('OL Premiere: reel plan:', w)
   const shots = plan.timeline.length
+  const cards = plan.overlays?.length ?? 0
+  const cardWords = cards > 0 ? ` and ${cards} ${cards === 1 ? 'card' : 'cards'}` : ''
   show(
     warnings.length > 0
       ? `Built “${name}” from the reel plan. ${warnings[0]}${warnings.length > 1 ? ` And ${warnings.length - 1} more.` : ''}`
-      : `Built “${name}” from the reel plan: ${shots} ${shots === 1 ? 'shot' : 'shots'}`,
+      : `Built “${name}” from the reel plan: ${shots} ${shots === 1 ? 'shot' : 'shots'}${cardWords}`,
     warnings.length > 0 ? 'info' : 'success',
   )
 }

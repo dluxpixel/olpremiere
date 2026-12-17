@@ -14,6 +14,11 @@
 // for page code to make main read any .json on his PC and approve the video files it
 // named. importReelPlanFromPath is for tests and has no channel.
 //
+// A clip whose path is "ask" is picked by him in a second dialog, a video file dialog
+// main opens itself, so the page still never names a file. Overlay PNGs the plan names
+// are checked like clips (full path on a drive, really there, .png) and join the same
+// read list, so the page can bring them in through the app's own import.
+//
 // This writes nothing. The project is built by the page and saved by the app's own
 // save code.
 
@@ -22,7 +27,7 @@ import path from 'node:path'
 import { dialog, type BrowserWindow } from 'electron'
 import type { ReelPlanClipFile, ReelPlanImportResult } from './ipc-types'
 import { readChunk } from './readChunk'
-import { parseReelPlan } from './reelPlan'
+import { parseReelPlan, REEL_PLAN_ASK, type ReelPlan } from './reelPlan'
 
 /** A plan is a few KB. Anything near this is not one, and is never read whole. */
 const MAX_PLAN_BYTES = 2 * 1024 * 1024
@@ -46,8 +51,57 @@ interface Approved {
   path: string
   size: number
 }
-/** Clip id to file, for the last plan that passed. */
+/** Clip id (or overlay id) to file, for the last plan that passed. */
 let approved = new Map<string, Approved>()
+
+/** He dismissed a dialog: the import stops, nothing is approved. */
+const CANCELLED = Symbol('cancelled')
+
+/** A video file he picks for a clip the plan left as "ask". Null when he dismissed it. */
+async function clipPathFromDialog(win: BrowserWindow | null, clipId: string, askedCount: number): Promise<string | null> {
+  const opts = {
+    title: askedCount > 1 ? `Pick the video for clip "${clipId}"` : 'Pick the video for this reel',
+    properties: ['openFile' as const],
+    filters: [{ name: 'Video', extensions: Object.keys(CLIP_TYPES).map((e) => e.slice(1)) }],
+  }
+  const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+  if (res.canceled || !res.filePaths[0]) return null
+  return res.filePaths[0]
+}
+
+const isAsk = (p: string): boolean => p.trim().toLowerCase() === REEL_PLAN_ASK
+
+/**
+ * Every "ask" clip of a checked plan, picked by him, as a copy of the plan with the
+ * picked paths in place. CANCELLED when he dismissed one of the dialogs.
+ */
+async function askForClips(
+  plan: ReelPlan,
+  win: BrowserWindow | null,
+): Promise<{ plan: ReelPlan; chosen: Set<string> } | typeof CANCELLED> {
+  const asked = plan.clips.filter((c) => isAsk(c.path)).length
+  const chosen = new Set<string>()
+  if (asked === 0) return { plan, chosen }
+  const clips: ReelPlan['clips'] = []
+  for (const c of plan.clips) {
+    if (!isAsk(c.path)) {
+      clips.push(c)
+      continue
+    }
+    const picked = await clipPathFromDialog(win, c.id, asked)
+    if (picked === null) return CANCELLED
+    chosen.add(c.id)
+    clips.push({ ...c, path: picked })
+  }
+  return { plan: { ...plan, clips }, chosen }
+}
+
+/** An id for overlay `i` that no clip of the plan uses, so one read list holds both. */
+function overlayId(i: number, clipIds: ReadonlySet<string>): string {
+  let id = `overlay-${i}`
+  while (clipIds.has(id)) id = `_${id}`
+  return id
+}
 
 async function planPathFromDialog(win: BrowserWindow | null): Promise<string | null> {
   const opts = {
@@ -79,16 +133,16 @@ export async function importReelPlan(win: BrowserWindow | null): Promise<ReelPla
   approved = new Map()
   const picked = await planPathFromDialog(win)
   if (picked === null) return { status: 'cancelled' }
-  return checkPlanFile(picked)
+  return checkPlanFile(picked, win)
 }
 
 /** The same read and check for a path already in hand. Tests only: no channel reaches this. */
 export async function importReelPlanFromPath(planPath: string): Promise<ReelPlanImportResult> {
   approved = new Map()
-  return checkPlanFile(planPath)
+  return checkPlanFile(planPath, null)
 }
 
-async function checkPlanFile(planPath: string): Promise<ReelPlanImportResult> {
+async function checkPlanFile(planPath: string, win: BrowserWindow | null): Promise<ReelPlanImportResult> {
   const refuse = (problems: string[]): ReelPlanImportResult => {
     approved = new Map()
     return { status: 'refused', problems }
@@ -109,7 +163,13 @@ async function checkPlanFile(planPath: string): Promise<ReelPlanImportResult> {
 
   const checked = parseReelPlan(text)
   if (!checked.ok) return refuse(checked.problems)
-  const plan = checked.plan
+  // Only a sound plan asks him for anything.
+  const withClips = await askForClips(checked.plan, win)
+  if (withClips === CANCELLED) {
+    approved = new Map()
+    return { status: 'cancelled' }
+  }
+  const { plan, chosen } = withClips
 
   // Every clip must be a video file that is really there. All of them are checked, so
   // one pass names every missing file.
@@ -135,15 +195,48 @@ async function checkPlanFile(planPath: string): Promise<ReelPlanImportResult> {
         continue
       }
       found.set(clip.id, { path: clip.path, size: info.size })
-      files.push({ id: clip.id, name: path.basename(clip.path), size: info.size, mime })
+      files.push({
+        id: clip.id,
+        name: path.basename(clip.path),
+        size: info.size,
+        mime,
+        ...(chosen.has(clip.id) ? { chosen: true } : {}),
+      })
     } catch {
       problems.push(`${at}: the clip is missing: ${clip.path}`)
+    }
+  }
+
+  // Every overlay must be a .png that is really there, checked the same way.
+  const clipIds = new Set(plan.clips.map((c) => c.id))
+  const overlays: ReelPlanClipFile[] = []
+  for (const [i, o] of (plan.overlays ?? []).entries()) {
+    const at = `overlays[${i}]`
+    if (!isLocalFullPath(o.path)) {
+      problems.push(`${at}: the path must be a full path on a drive, not ${o.path}`)
+      continue
+    }
+    if (path.extname(o.path).toLowerCase() !== '.png') {
+      problems.push(`${at}: an overlay must be a .png file: ${o.path}`)
+      continue
+    }
+    try {
+      const info = await stat(o.path)
+      if (!info.isFile()) {
+        problems.push(`${at}: not a file: ${o.path}`)
+        continue
+      }
+      const id = overlayId(i, clipIds)
+      found.set(id, { path: o.path, size: info.size })
+      overlays.push({ id, name: path.basename(o.path), size: info.size, mime: 'image/png' })
+    } catch {
+      problems.push(`${at}: the overlay is missing: ${o.path}`)
     }
   }
   if (problems.length > 0) return refuse(problems)
 
   approved = found
-  return { status: 'plan', plan, fileName: path.basename(planPath), files }
+  return { status: 'plan', plan, fileName: path.basename(planPath), files, overlays }
 }
 
 /**
