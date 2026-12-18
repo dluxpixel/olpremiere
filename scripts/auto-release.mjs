@@ -118,9 +118,16 @@ for (let round = 1; round <= 3; round++) {
   }
   const message = subjects.join('; ').slice(0, 200)
   say(`Releasing ${subjects.length} commit(s) since ${tag || 'the start'}: ${message}`)
-  const run = spawnSync(process.execPath, ['scripts/patch.mjs', message], { cwd: ROOT, stdio: 'inherit', windowsHide: true })
-  if (run.status !== 0) {
-    say(`The release stopped (exit ${run.status}). Nothing broken was published. The next commit tries again.`)
+  // One more try after a red gate: the first auto run (2026-12-18) went red on a real
+  // ffmpeg test that took over 60 s under the gate's four lanes and 14 s alone. A second
+  // red is real, and stops it.
+  let status = 1
+  for (let attempt = 1; attempt <= 2 && status !== 0; attempt++) {
+    if (attempt > 1) say('The gate went red; trying once more in case it was the machine being busy.')
+    status = spawnSync(process.execPath, ['scripts/patch.mjs', message], { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status
+  }
+  if (status !== 0) {
+    say(`The release stopped (exit ${status}). Nothing broken was published. The next commit tries again.`)
     done(1)
   }
   say(`Released ${lastTag()}.`)
