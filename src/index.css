@@ -216,29 +216,37 @@
  */
 
 /*
- * Snow. The snow look from his other app, L1FE: true black ground, a warm lamp gold
- * accent, and everything else snow white to grey. The top bar also gets a street
- * lamp and falling snow (.topbar-sky below, Snow only).
+ * Snow. The look of his other app, L1FE (its winter design, 2026-12-18, his ask:
+ * "import this design style to OL Premiere"): a night black ground, surfaces and
+ * lines tinted with L1FE's warm cream, cream text, the lamp gold accent with dark
+ * ink on it, and softer rounded corners. The top bar also gets a street lamp and
+ * falling snow (.topbar-sky below, Snow only). The default theme since that day.
  */
 :root[data-theme='snow'] {
-  --color-bg-app: #000000;
-  --color-bg-panel: #0f0f0f;
-  --color-bg-elevated: #1a1a1a;
-  --color-bg-input: #242424;
-  --color-border: #2a2a2a;
-  --color-border-strong: #4d4d4d;
+  --color-bg-app: #05060a;
+  --color-bg-panel: #11100e;
+  --color-bg-elevated: #1b1915;
+  --color-bg-input: #25221c;
+  --color-border: #27241f;
+  --color-border-strong: #4a453c;
 
-  --color-text-primary: #f7f7f8;
-  --color-text-secondary: #b8b8bc;
-  --color-text-muted: #9a9aa0;
+  --color-text-primary: #f4efe6;
+  --color-text-secondary: #b6b1a9;
+  --color-text-muted: #98948c;
+
+  /* L1FE's rounder cards, buttons and fields. Same order as the shared scale. */
+  --radius-dialog: 16px;
+  --radius-overlay: 12px;
+  --radius-field: 10px;
+  --radius-inner: 6px;
 
   --color-accent: #f3d392;
   --color-accent-hover: #ecc77a;
   --color-accent-quiet: rgba(243, 211, 146, 0.14);
   --color-accent-fg: #1a1408;
 
-  --color-clip-video: #2b2b2e;
-  --color-clip-video-bd: #d9d9de;
+  --color-clip-video: #2b2924;
+  --color-clip-video-bd: #e8e1d4;
   --color-clip-audio: #23262b;
   --color-clip-audio-bd: #a9b6c2;
   --color-clip-image: #3a3222;

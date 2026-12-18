@@ -115,9 +115,17 @@ function write(key: string, value: string | null): void {
   }
 }
 
+/**
+ * The theme a fresh app opens in: Snow, the L1FE look (his ask, 2026-12-18: "import
+ * this design style to OL Premiere"). Dark is still one click away, and once he
+ * picks it, it is stored by name and kept.
+ */
+export const DEFAULT_THEME: ThemeChoice = 'snow'
+
 function loadTheme(): ThemeChoice {
   const v = read(THEME_KEY)
-  if (v === 'light' || v === 'system' || v === 'claude') return v
+  if (v === null) return DEFAULT_THEME
+  if (v === 'dark' || v === 'light' || v === 'system' || v === 'claude') return v
   return (ARTISTIC_THEMES as readonly string[]).includes(v ?? '') ? (v as ArtisticTheme) : 'dark'
 }
 
@@ -214,7 +222,7 @@ function applyTheme(choice: ThemeChoice): void {
 
 export function setTheme(choice: ThemeChoice): void {
   useSettings.setState({ theme: choice })
-  write(THEME_KEY, choice === 'dark' ? null : choice)
+  write(THEME_KEY, choice)
   applyTheme(choice)
 }
 

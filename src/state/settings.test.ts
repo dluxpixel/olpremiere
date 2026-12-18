@@ -66,10 +66,27 @@ describe('the artistic themes', () => {
       expect(localStorage.getItem(THEME_KEY)).toBe(name)
       expect(document.documentElement.dataset.theme).toBe(name)
       setTheme('dark')
-      expect(localStorage.getItem(THEME_KEY)).toBeNull()
+      // Dark is stored by name now, so it stays dark rather than falling back to Snow.
+      expect(localStorage.getItem(THEME_KEY)).toBe('dark')
       expect(document.documentElement.dataset.theme).toBeUndefined()
     })
   }
+
+  // His ask, 2026-12-18: "import this design style to OL Premiere". The L1FE look
+  // (Snow) is what a fresh app opens in; a choice he made, Dark included, is kept.
+  it('opens in Snow when no theme was ever picked', () => {
+    localStorage.removeItem(THEME_KEY)
+    reloadSettings()
+    expect(useSettings.getState().theme).toBe('snow')
+    expect(document.documentElement.dataset.theme).toBe('snow')
+  })
+
+  it('keeps Dark after a restart once he picked it', () => {
+    setTheme('dark')
+    reloadSettings()
+    expect(useSettings.getState().theme).toBe('dark')
+    expect(document.documentElement.dataset.theme).toBeUndefined()
+  })
 
   it('falls back to dark for a name that is not a theme', () => {
     localStorage.setItem(THEME_KEY, 'neon')
