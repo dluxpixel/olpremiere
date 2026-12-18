@@ -229,6 +229,8 @@ export type ReelPlanImportResult =
   | { status: 'plan'; plan: ReelPlan; fileName: string; files: ReelPlanClipFile[]; overlays: ReelPlanClipFile[] }
   | { status: 'refused'; problems: string[] }
   | { status: 'cancelled' }
+  /** A dropped plan that needs `clips` more videos: the next drop of videos fills it. */
+  | { status: 'waiting'; fileName: string; clips: number }
 
 export interface OlApi {
   /** Always true when running inside the desktop shell (the renderer's isElectron gate). */
@@ -457,6 +459,16 @@ export interface OlApi {
   reelPlanImport(): Promise<ReelPlanImportResult>
   /** One slice of a clip of the plan that last passed. Nothing else can be read this way. */
   reelPlanReadClip(clipId: string, offset: number, length: number): Promise<ArrayBuffer>
+  /**
+   * What he dragged onto the window when it holds a reel plan: the plan, the videos
+   * with it, or a reel folder. The preload takes the paths from the dropped files
+   * themselves; a File the page made up has none, so the page still cannot name a file.
+   */
+  reelPlanImportDrop(files: File[]): Promise<ReelPlanImportResult>
+  /** Videos (or a folder of them) dropped while a dropped plan waits for its clip. */
+  reelPlanFillDrop(files: File[]): Promise<ReelPlanImportResult>
+  /** Let a waiting plan go. */
+  reelPlanCancelWait(): Promise<void>
 
   /**
    * The Library's records as one plain file beside the projects, kept current

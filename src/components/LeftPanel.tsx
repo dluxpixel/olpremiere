@@ -25,6 +25,8 @@ import { useCollab } from '../collab/collabControl'
 import { deleteAsset, importFiles, insertAssetAtPlayhead, removeUnusedAssets, unusedAssetCount, useImportProgress } from '../state/mediaActions'
 import { showPhoneTab } from './PhoneShell'
 import { importProjectFromFile, routeDroppedFiles } from '../state/projectFile'
+import { reelPlanDrop } from '../state/reelPlanDrop'
+import { fillReelPlanDropped, importReelPlanDropped, reelPlanIsWaiting } from '../state/reelPlanImport'
 import { matchFilesToMissing, missingMedia, relink, relinkSummary, type MissingAsset } from '../state/relinkMedia'
 import { healProjectMedia, useMediaHeal } from '../state/mediaMirror'
 import { mediaPutBack, putBackHealed } from '../state/mediaPutBack'
@@ -147,9 +149,21 @@ function useOsFileDrop(): boolean {
       // be called unsupported. The entries are grabbed now, while the drop is
       // still readable, and walked after (dropWalk.ts).
       const dropped = entriesOf(e.dataTransfer)
+      // The files as dropped, a folder as the folder itself: a reel folder reaches the
+      // reel plan import by its own path, whatever its walked files say.
+      const topLevel = Array.from(e.dataTransfer?.files ?? [])
       void (async () => {
         const files = dropped.entries.length > 0 ? await filesOf(dropped.entries) : dropped.files
         if (files.length === 0) return
+        // A reel plan (a .json, or a reel folder holding one) builds the reel, its
+        // videos filling the plan's clip; videos dropped while a plan waits for its
+        // clip fill it (reelPlanDrop.ts). Main sorts out which file is which.
+        const reel = reelPlanDrop(files, reelPlanIsWaiting())
+        if (reel !== null) {
+          const all = [...topLevel, ...files]
+          void (reel.kind === 'plan' ? importReelPlanDropped(all) : fillReelPlanDropped(all))
+          return
+        }
         // A project file dropped on the window OPENS the project. It used to be
         // handed to the media importer, which called his own backup unsupported.
         const { project, ignored, media } = routeDroppedFiles(files)

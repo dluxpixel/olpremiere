@@ -1,7 +1,7 @@
 // A reel plan in main: the dialog, the read, the check, and the clips on disk. Real
 // files in a throwaway folder; only the file dialog is faked.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +26,16 @@ vi.mock('electron', () => ({
 const root = mkdtempSync(path.join(tmpdir(), 'olp-reel-plan-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-const { importReelPlan, importReelPlanFromPath, isLocalFullPath, readReelClip } = await import('./reelPlanFile')
+const {
+  cancelReelPlanWaiting,
+  fillReelPlanDropped,
+  importReelPlan,
+  importReelPlanDropped,
+  importReelPlanFromPath,
+  isLocalFullPath,
+  readReelClip,
+  reelPlanWaiting,
+} = await import('./reelPlanFile')
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixture = () => JSON.parse(readFileSync(path.join(here, 'fixtures', 'reel-plan.json'), 'utf8'))
@@ -386,5 +395,160 @@ describe('the gym reel: a clip he picks, and overlay cards', () => {
   it('a plan without overlays hands back an empty list', async () => {
     const r = await importReelPlanFromPath(writePlan())
     expect(r.status === 'plan' && r.overlays).toEqual([])
+  })
+})
+
+describe('a reel plan dragged onto the window', () => {
+  const real = (name: string, bytes = `bytes of ${name}`): string => {
+    const p = path.join(dir, name)
+    writeFileSync(p, Buffer.from(bytes))
+    return p
+  }
+  /** A plan with `asks` clips left as "ask", one shot each. */
+  function askPlan(asks: number): string {
+    let fixtureClips: string[] = []
+    const file = writePlan((p) => {
+      fixtureClips = p.clips.map((c: { path: string }) => c.path)
+      p.duration = 10
+      p.clips = Array.from({ length: asks }, (_, i) => ({ id: `clip${i + 1}`, path: 'ask' }))
+      p.timeline = p.clips.map((c: { id: string }, i: number) => ({ clip: c.id, src_in: 0, src_out: 2, at: i * 2 }))
+      p.titles = []
+      p.captions = []
+    })
+    // The folder holds the plan and nothing else, as the gym reel maker leaves it
+    // before he adds his clip.
+    for (const c of fixtureClips) rmSync(c, { force: true })
+    return file
+  }
+
+  it('fills the "ask" clip with the video dropped with it, and opens no dialog', async () => {
+    const video = real('IMG_1.MOV', 'the clip')
+    const r = await importReelPlanDropped([askPlan(1), video])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips[0].path).toBe(video)
+    expect(r.files[0]).toMatchObject({ id: 'clip1', name: 'IMG_1.MOV', chosen: true })
+    expect(h.asked).toHaveLength(0)
+    expect(Buffer.from(await readReelClip('clip1', 0, 8)).toString()).toBe('the clip')
+  })
+
+  it('fills several clips in name order, clip2 before clip10, and leaves extra videos out', async () => {
+    const ten = real('clip10.mp4')
+    const two = real('clip2.mp4')
+    const one = real('clip1.mp4')
+    const r = await importReelPlanDropped([askPlan(2), ten, two, one])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips.map((c) => path.basename(c.path))).toEqual(['clip1.mp4', 'clip2.mp4'])
+  })
+
+  it('takes only videos on a drive from a drop: no shares, no other files', async () => {
+    const r = await importReelPlanDropped([askPlan(1), '\\\\host\\share\\a.mp4', real('notes.txt'), 'relative.mp4', 42])
+    expect(r).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+  })
+
+  it('a plan dropped without its clip waits, and the next videos dropped fill it', async () => {
+    const plan = askPlan(1)
+    expect(await importReelPlanDropped([plan])).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+    expect(reelPlanWaiting()).toBe(true)
+    await expect(readReelClip('clip1', 0, 1)).rejects.toThrow(/Refused/)
+    const r = await fillReelPlanDropped([real('later.mp4')])
+    expect(r.status).toBe('plan')
+    if (r.status === 'plan') expect(path.basename(r.plan.clips[0].path)).toBe('later.mp4')
+    expect(reelPlanWaiting()).toBe(false)
+  })
+
+  it('keeps waiting while drops bring too few videos, counts down, and keeps what each drop gave', async () => {
+    expect(await importReelPlanDropped([askPlan(3), real('c.mp4')])).toMatchObject({ status: 'waiting', clips: 2 })
+    expect(await fillReelPlanDropped([real('a.mp4')])).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+    expect(reelPlanWaiting()).toBe(true)
+    const r = await fillReelPlanDropped([real('b.mp4')])
+    expect(r.status).toBe('plan')
+    // In the order they were dropped.
+    if (r.status === 'plan') expect(r.plan.clips.map((c) => path.basename(c.path))).toEqual(['c.mp4', 'a.mp4', 'b.mp4'])
+  })
+
+  it('videos with no plan waiting are refused, never imported as a plan', async () => {
+    cancelReelPlanWaiting()
+    const r = await fillReelPlanDropped([real('a.mp4')])
+    expect(r.status).toBe('refused')
+  })
+
+  it('the Import reel plan button, and Cancel, let a waiting plan go', async () => {
+    await importReelPlanDropped([askPlan(1)])
+    h.answer = { canceled: true, filePaths: [] }
+    await importReelPlan(null)
+    expect(reelPlanWaiting()).toBe(false)
+    await importReelPlanDropped([askPlan(1)])
+    cancelReelPlanWaiting()
+    expect((await fillReelPlanDropped([real('a.mp4')])).status).toBe('refused')
+  })
+
+  it('a dropped plan with real clip paths uses them and ignores the videos beside it', async () => {
+    const r = await importReelPlanDropped([writePlan(), real('other.mp4')])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.files.map((f) => f.id)).toEqual(['c1', 'c2', 'c3'])
+    expect(r.files.some((f) => f.chosen)).toBe(false)
+  })
+
+  it('a drop that names no plan path is refused', async () => {
+    expect((await importReelPlanDropped([''])).status).toBe('refused')
+    expect((await importReelPlanDropped(undefined)).status).toBe('refused')
+  })
+
+  it('a dragged reel folder brings its reel-plan.json and the video he put in it', async () => {
+    askPlan(1)
+    const clip = real('IMG_7.MOV', 'in the folder')
+    const r = await importReelPlanDropped([dir])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips[0].path).toBe(clip)
+    expect(Buffer.from(await readReelClip('clip1', 0, 13)).toString()).toBe('in the folder')
+  })
+
+  it('finds the clip in a folder inside the reel folder too, and is not fooled by a plan in it', async () => {
+    askPlan(1)
+    mkdirSync(path.join(dir, 'clips'))
+    writeFileSync(path.join(dir, 'clips', 'take1.mp4'), 'take')
+    writeFileSync(path.join(dir, 'clips', 'reel-plan.json'), '{}')
+    const r = await importReelPlanDropped([dir])
+    expect(r.status).toBe('plan')
+    if (r.status === 'plan') expect(path.basename(r.plan.clips[0].path)).toBe('take1.mp4')
+  })
+
+  it('a reel folder with no clip yet waits for one, like a plan dropped alone', async () => {
+    askPlan(1)
+    expect(await importReelPlanDropped([dir])).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+  })
+
+  it('a folder with no reel-plan.json is not a reel', async () => {
+    const empty = mkdtempSync(path.join(root, 'no-plan-'))
+    writeFileSync(path.join(empty, 'a.mp4'), 'x')
+    expect(await importReelPlanDropped([empty])).toEqual({ status: 'refused', problems: ['That drop held no reel plan.'] })
+  })
+
+  it('a folder and its own files dropped together count each file once', async () => {
+    const plan = askPlan(1)
+    const clip = real('IMG_8.MOV')
+    const r = await importReelPlanDropped([dir, plan, clip])
+    expect(r.status).toBe('plan')
+    if (r.status === 'plan') expect(r.files).toHaveLength(1)
+  })
+
+  it('takes the file named reel-plan.json over another .json in the drop', async () => {
+    const plan = askPlan(1)
+    const other = real('notes.json', '{"not":"a plan"}')
+    const r = await importReelPlanDropped([other, plan, real('IMG_9.MOV')])
+    expect(r.status).toBe('plan')
+  })
+
+  it('a .json not named reel-plan.json is never read as a plan', async () => {
+    const notes = real('notes.json', '{"not":"a plan"}')
+    expect(await importReelPlanDropped([notes])).toEqual({ status: 'refused', problems: ['That drop held no reel plan.'] })
+    const footage = mkdtempSync(path.join(root, 'footage-'))
+    writeFileSync(path.join(footage, 'metadata.json'), '{}')
+    writeFileSync(path.join(footage, 'IMG_1.MOV'), 'x')
+    expect(await importReelPlanDropped([footage])).toEqual({ status: 'refused', problems: ['That drop held no reel plan.'] })
   })
 })

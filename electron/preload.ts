@@ -3,7 +3,7 @@
 // Exposes a minimal, typed `window.api`; no fs, no child_process, no raw
 // ipcRenderer leaked to the page.
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   CutoutResult,
   ExportTaskbarState,
@@ -17,6 +17,17 @@ import type {
   OlApi,
   UpdateStatus,
 } from './ipc-types'
+
+/** The path on disk of a file he dropped, or '' for anything that is not one. */
+function pathOf(file: unknown): string {
+  try {
+    // getPathForFile throws for anything that is not a File, and answers '' for one
+    // made up in code.
+    return webUtils.getPathForFile(file as File)
+  } catch {
+    return ''
+  }
+}
 
 const api: OlApi = {
   isElectron: true,
@@ -143,6 +154,13 @@ const api: OlApi = {
   reelPlanImport: () => ipcRenderer.invoke('reelplan:import'),
   reelPlanReadClip: (clipId: string, offset: number, length: number) =>
     ipcRenderer.invoke('reelplan:readClip', clipId, offset, length),
+  // The paths are taken HERE from the dropped files, never passed in by the page: a
+  // File the page constructs has no path (webUtils answers ''), so only what he
+  // really dragged reaches main.
+  reelPlanImportDrop: (files: File[]) =>
+    ipcRenderer.invoke('reelplan:importDrop', files.map(pathOf).filter((p) => p !== '')),
+  reelPlanFillDrop: (files: File[]) => ipcRenderer.invoke('reelplan:fillDrop', files.map(pathOf).filter((p) => p !== '')),
+  reelPlanCancelWait: () => ipcRenderer.invoke('reelplan:cancelWait'),
   libraryWrite: (json: string) => ipcRenderer.invoke('library:write', json),
   libraryRead: () => ipcRenderer.invoke('library:read'),
   captionStylesWrite: (json: string) => ipcRenderer.invoke('captionStyles:write', json),

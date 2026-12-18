@@ -8,7 +8,7 @@
 // mapper's (reelPlanProject.ts). It is saved by the app's own save, and this file writes
 // no project format of its own.
 
-import type { OlApi, ReelPlanClipFile } from '../../electron/ipc-types'
+import type { OlApi, ReelPlanClipFile, ReelPlanImportResult } from '../../electron/ipc-types'
 import type { ReelPlan } from '../../electron/reelPlan'
 import { nextFreeName } from '../engine/uniqueName'
 import type { MediaAsset } from '../engine/types'
@@ -72,11 +72,58 @@ function failedMessage(why: string, gone: 'gone' | 'open' | 'left'): string {
   return `${why}. A half built project may remain in Projects`
 }
 
+/** The file name of a dropped plan that waits for its clip, or null. Main holds the plan itself. */
+let waitingFor: string | null = null
+
+/** Whether a dropped plan is waiting for its clip: the next drop of videos fills it. */
+export function reelPlanIsWaiting(): boolean {
+  return waitingFor !== null
+}
+
+/** For tests: forget a waiting plan without asking main. */
+export function resetReelPlanWaitingForTests(): void {
+  waitingFor = null
+}
+
+/** He let the waiting plan go. */
+export function cancelReelPlanWaiting(): void {
+  waitingFor = null
+  void window.api?.reelPlanCancelWait()
+}
+
 /**
  * Ask for a reel plan, check it, and open it as a new project. Says what happened in
  * a toast either way; resolves when it is done.
  */
-export async function importReelPlan(): Promise<void> {
+export function importReelPlan(): Promise<void> {
+  return runImport((api) => api.reelPlanImport())
+}
+
+/**
+ * A reel plan dragged onto the window, with the videos dragged with it (a dragged reel
+ * folder brings both). The videos fill the plan's "ask" clips; when there are too few,
+ * the plan waits and says so, and the next videos he drops fill it.
+ */
+export function importReelPlanDropped(files: File[]): Promise<void> {
+  return runImport((api) => api.reelPlanImportDrop(files))
+}
+
+/** Videos dropped while a dropped plan waits for its clip. */
+export function fillReelPlanDropped(files: File[]): Promise<void> {
+  return runImport((api) => api.reelPlanFillDrop(files))
+}
+
+/** The toast while a dropped plan waits for its clip, with a way to let it go. */
+function sayWaiting(fileName: string, clips: number): void {
+  const name = reelPlanProjectName(fileName)
+  const what = clips === 1 ? 'the clip' : `${clips} clips`
+  useToasts.getState().show(`“${name}” is ready. Drag ${what} for it onto the window`, 'info', {
+    label: 'Cancel',
+    onClick: cancelReelPlanWaiting,
+  })
+}
+
+async function runImport(ask: (api: OlApi) => Promise<ReelPlanImportResult>): Promise<void> {
   const show = useToasts.getState().show
   const api = window.api
   if (!api) {
@@ -90,7 +137,13 @@ export async function importReelPlan(): Promise<void> {
   let createdId: string | null = null
   let previousId = ''
   try {
-    const answer = await api.reelPlanImport()
+    const answer = await ask(api)
+    // Main lets a waiting plan go on every answer but "waiting", so this mirrors it.
+    waitingFor = answer.status === 'waiting' ? answer.fileName : null
+    if (answer.status === 'waiting') {
+      sayWaiting(answer.fileName, answer.clips)
+      return
+    }
     if (answer.status === 'cancelled') return
     if (answer.status === 'refused') {
       console.error('OL Premiere: the reel plan was refused', answer.problems)

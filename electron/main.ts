@@ -1096,6 +1096,10 @@ app.whenReady().then(() => {
   ipcMain.handle('reelplan:readClip', (_e, clipId: unknown, offset: unknown, length: unknown) =>
     reelPlanFile.readReelClip(clipId, offset, length),
   )
+  // Dragged in: the preload hands over the paths of the files he dropped, nothing else.
+  ipcMain.handle('reelplan:importDrop', (_e, paths: unknown) => reelPlanFile.importReelPlanDropped(paths))
+  ipcMain.handle('reelplan:fillDrop', (_e, paths: unknown) => reelPlanFile.fillReelPlanDropped(paths))
+  ipcMain.handle('reelplan:cancelWait', () => reelPlanFile.cancelReelPlanWaiting())
   // The Library's records beside them, one fixed file. See electron/libraryFile.ts.
   ipcMain.handle('library:write', (_e, json: string) => libraryFile.writeLibraryFile(json))
   ipcMain.handle('library:read', () => libraryFile.readLibraryFile())

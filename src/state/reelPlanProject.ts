@@ -77,6 +77,20 @@ const SHRINK_STEP = 0.92
 const EM_LOWER = 0.62
 const EM_UPPER = 0.74
 
+/**
+ * Two measurements of one file's length (the gym reel maker's and the editor's) can
+ * disagree by a frame or two. A shot that ends that little early is not called cut
+ * short, and the next shot that follows straight on starts where it really ended.
+ */
+const SHORT_SLACK_F = 2
+
+/**
+ * The most frames the shots may run behind the plan, added up over shots that each end
+ * a hair early. Past it the next shot no longer starts early to cover: a short gap
+ * opens and he is told, so the cuts never drift far from the plan without a word.
+ */
+const MAX_DEBT_F = 3 * SHORT_SLACK_F
+
 /** How many problems a refusal names before it says how many more there are. */
 const PROBLEMS_SHOWN = 3
 
@@ -258,10 +272,15 @@ export function applyReelPlan(
   const shotSpans = noOverlap(rawSpans)
   const videoClips: Clip[] = []
   const audioClips: Clip[] = []
+  // Frames the shot before ended early by a hair (see SHORT_SLACK_F), owed by the next
+  // shot when it follows straight on, so no black frame opens between the two.
+  let debtF = 0
   plan.timeline.forEach((shot, i) => {
     const asset = assets[shot.clip]
     if (!asset) throw new Error(`reel plan: no media for clip ${shot.clip}`)
-    const span = shotSpans[i]
+    const owed = i > 0 && shotSpans[i - 1].endF === shotSpans[i].startF ? debtF : 0
+    debtF = 0
+    const span = { startF: shotSpans[i].startF - owed, endF: shotSpans[i].endF }
     let frames = span.endF - span.startF
     if (frames < 1) {
       warnings.push(`Shot ${i + 1} is shorter than one frame, so it was left out.`)
@@ -304,10 +323,19 @@ export function applyReelPlan(
           warnings.push(`Shot ${i + 1} starts past the end of ${asset.name}, so it was left out.`)
           return
         }
-        // The frame that closed a rounding gap is ours, not the plan's: losing it is no news.
-        const closedGap = rawSpans[i].startF - span.startF
-        if (room + closedGap < frames) {
+        // The frames that closed a rounding gap, or paid a debt, are ours, not the plan's:
+        // losing them is no news. Nor is a frame or two the file's own length disagrees on.
+        // frames - room is how far behind the plan's own end this shot stops, debts
+        // carried in from the shots before included.
+        const planFrames = rawSpans[i].endF - rawSpans[i].startF
+        if (room < planFrames - SHORT_SLACK_F) {
           warnings.push(`Shot ${i + 1} was cut short: ${asset.name} ends before the plan's out point.`)
+        } else if (frames - room > MAX_DEBT_F) {
+          warnings.push(
+            `Shot ${i + 1} ends ${frames - room} frames early: the clips before it ran a little short each time, so a short gap opens here.`,
+          )
+        } else {
+          debtF = frames - room
         }
         frames = room
       }

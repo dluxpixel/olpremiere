@@ -506,6 +506,82 @@ describe('the gym reel: a clip he picked, and full frame cards', () => {
     expect(() => applyReelPlan(activeSequence(project), plan, assetsFor(plan))).toThrow(/overlay 0/)
   })
 
+  describe('the gym reel maker loops the clip itself, in segments with real paths', () => {
+    /** 33 s of a 10 s clip as the maker writes it: three whole plays and 3 s of a fourth. */
+    function segments(probedS: number) {
+      const plan: ReelPlan = {
+        ...loadPlan(),
+        duration: 33,
+        clips: [{ id: 'clip', path: 'D:/reels/x/IMG_1.MOV' }],
+        timeline: [
+          { clip: 'clip', src_in: 0, src_out: 10, at: 0 },
+          { clip: 'clip', src_in: 0, src_out: 10, at: 10 },
+          { clip: 'clip', src_in: 0, src_out: 10, at: 20 },
+          { clip: 'clip', src_in: 0, src_out: 3, at: 30 },
+        ],
+        titles: [],
+        captions: [],
+        overlays: cards,
+      }
+      const project = newReelPlanProject(plan, 'x')
+      return applyReelPlan(activeSequence(project), plan, { clip: asset('real', { durationS: probedS }) }, {
+        overlays: cards!.map((_, i) => card(i)),
+      })
+    }
+    const frames = (seq: Sequence) =>
+      videoTracks(seq)[0].clips.map((c) => [Math.round(c.startS * 30), Math.round(clipEndS(c) * 30)])
+
+    it('builds every segment back to back with the cards, when the lengths agree', () => {
+      const { seq, warnings } = segments(10)
+      expect(frames(seq)).toEqual([
+        [0, 300],
+        [300, 600],
+        [600, 900],
+        [900, 990],
+      ])
+      expect(videoTracks(seq)[1].clips).toHaveLength(3)
+      expect(warnings).toEqual([])
+    })
+
+    it('opens no black frame and says nothing when the editor measures the clip a frame short', () => {
+      // The maker read 10.00 s; the editor reads 9.98 s, 299 whole frames.
+      const { seq, warnings } = segments(9.98)
+      const f = frames(seq)
+      for (let i = 1; i < f.length; i++) expect(f[i][0]).toBe(f[i - 1][1])
+      expect(f[0][0]).toBe(0)
+      expect(f.at(-1)![1]).toBe(990)
+      for (const c of videoTracks(seq)[0].clips) expect(c.outS).toBeLessThanOrEqual(9.98 + 1e-6)
+      expect(warnings).toEqual([])
+    })
+
+    it('still says a file really shorter than a segment is cut short', () => {
+      expect(segments(9).warnings.some((w) => /cut short/.test(w))).toBe(true)
+    })
+
+    it('lets the cuts fall only a few frames behind the plan, then opens a gap and says so', () => {
+      // Five 10 s plays of a file the editor reads as 9.94 s: 298 frames, two short each.
+      const plan: ReelPlan = {
+        ...loadPlan(),
+        duration: 50,
+        clips: [{ id: 'clip', path: 'D:/reels/x/IMG_1.MOV' }],
+        timeline: [0, 10, 20, 30, 40].map((at) => ({ clip: 'clip', src_in: 0, src_out: 10, at })),
+        titles: [],
+        captions: [],
+        overlays: [],
+      }
+      const project = newReelPlanProject(plan, 'x')
+      const { seq, warnings } = applyReelPlan(activeSequence(project), plan, { clip: asset('real', { durationS: 9.94 }) })
+      const f = frames(seq)
+      // Each play starts where the last ended while the cuts are at most 6 frames behind.
+      expect(f.slice(0, 4).map(([s]) => s)).toEqual([0, 298, 596, 894])
+      // The fourth would end 8 frames behind the plan: it stops there, the gap shows, and
+      // the fifth starts on the plan's own cut.
+      expect(f[3][1]).toBe(1192)
+      expect(f[4]).toEqual([1200, 1498])
+      expect(warnings).toEqual([expect.stringMatching(/^Shot 4 ends 8 frames early/)])
+    })
+  })
+
   it('a plan without overlays builds exactly as before', () => {
     const plan = loadPlan()
     const project = newReelPlanProject(plan, 'x')
