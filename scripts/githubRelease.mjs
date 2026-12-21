@@ -101,11 +101,11 @@ export async function uploadAsset({ api, repoPath, releaseId, asset, postAsset, 
  * Publish `tag` with `assets`, in the one order that is safe.
  *
  *   1. clear any earlier release and tag for this version (a re-run replaces it)
- *   2. tag main through the API, and in the local clone
+ *   2. tag main through the API
  *   3. create the release as a DRAFT
  *   4. upload every asset, latest.yml last
  *   5. ask GitHub what is on the draft and check each file at its real size
- *   6. only then flip it to published, and check it really is
+ *   6. only then flip it to published, tag the local clone, and check it really is
  *
  * ⛔ ANYTHING THAT GOES WRONG BEFORE STEP 6 LEAVES A DRAFT AND THROWS. A draft is
  * invisible to the updater, so a failed ship costs him nothing and the repair is
@@ -113,8 +113,8 @@ export async function uploadAsset({ api, repoPath, releaseId, asset, postAsset, 
  * not resume the leftover on purpose, because a rebuilt installer of the same
  * size would pass a size check while latest.yml carries the new hash.
  *
- * `assets` is `[{ name, file, type, bytes }]`, in upload order. `tagLocal(tag)`
- * writes the tag into his clone and may throw. `notes`, when given, is the release
+ * `assets` is `[{ name, file, type, bytes }]`, in upload order. `tagLocal(tag, sha)`
+ * writes the tag into his clone, on the released commit, and may throw. `notes`, when given, is the release
  * body (a --fast release says there that the browser suite did not run).
  * Returns the published release.
  */
@@ -158,10 +158,17 @@ export async function publishRelease({
   // `npm run patch` always went through to a full bump and publish.
   //
   // Best effort: a clone that will not take the tag must not fail a release.
-  try {
-    tagLocal(tag)
-  } catch {
-    warn(`could not write the local tag ${tag}; git describe will lag until it is fetched`)
+  //
+  // ⛔ ONLY ONCE THE RELEASE IS OUT, AND ON THE RELEASED COMMIT (2026-12-21). It was written here,
+  // before the upload, on whatever HEAD was. A dropped upload then left a tag that said "released",
+  // so the next run answered "Nothing to release" over a draft nobody can see. And a commit made
+  // while the installer uploaded got the tag, so it never shipped.
+  const markReleased = () => {
+    try {
+      tagLocal(tag, main.object.sha)
+    } catch {
+      warn(`could not write the local tag ${tag}; git describe will lag until it is fetched`)
+    }
   }
 
   // --- a DRAFT release, and no `make_latest`: a draft cannot be the latest ---
@@ -217,6 +224,8 @@ export async function publishRelease({
       // then be false, and running it again deletes a release that is live. So ask.
       const now = await api(`${repoPath}/releases/${releaseId}`).catch(() => null)
       if (!now) {
+        // It may be live, so it counts as released here: no later run may replace it by itself.
+        markReleased()
         // ⛔ AND NOTHING MAY RUN AGAIN BY ITSELF: a new run starts by deleting this
         // release. MAY_BE_LIVE is what stops release.mjs's retry (lib.mjs).
         const err = new Error(
@@ -234,6 +243,7 @@ export async function publishRelease({
   } catch (e) {
     throw e.publishUnknown ? e : stillADraft(e)
   }
+  markReleased()
 
   // --- verify it really is out ---
   let check

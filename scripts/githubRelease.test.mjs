@@ -150,21 +150,23 @@ const quiet = () => {
 function ship(gh, { post = fakeUpload(gh), tagLocal = () => {}, uploadTries = 3, notes } = {}) {
   const out = quiet()
   const tagged = []
+  const taggedShas = []
   const promise = publishRelease({
     api: githubApi({ token: 't', fetchImpl: gh.fetchImpl }),
     repoPath: REPO,
     tag: TAG,
     assets: ASSETS,
     postAsset: post,
-    tagLocal: (t) => {
+    tagLocal: (t, sha) => {
       tagged.push(t)
+      taggedShas.push(sha)
       tagLocal(t)
     },
     uploadTries,
     notes,
     ...out,
   })
-  return { promise, out, tagged, post }
+  return { promise, out, tagged, taggedShas, post }
 }
 
 describe('a ship that works', () => {
@@ -213,12 +215,28 @@ describe('a ship that works', () => {
 
   it('still tags main through the API and in the local clone, as it always did', async () => {
     const gh = fakeGitHub()
-    const { promise, tagged } = ship(gh)
+    const { promise, tagged, taggedShas } = ship(gh)
     await promise
     expect([...gh.refs]).toEqual([TAG])
     expect(tagged).toEqual([TAG])
+    // On the released commit, never on whatever HEAD is by then (2026-12-21).
+    const main = await githubApi({ token: 't', fetchImpl: gh.fetchImpl })(`${REPO}/git/ref/heads/main`)
+    expect(main.object.sha).toBeTruthy()
+    expect(taggedShas).toEqual([main.object.sha])
     // The tag is pushed before the release exists, so the release points at it.
     expect(gh.events.indexOf('POST /git/refs')).toBeLessThan(gh.events.indexOf('POST /releases'))
+  })
+
+  it('⛔ an upload that dies leaves no local tag, so the next run knows it is not released', async () => {
+    const gh = fakeGitHub()
+    const { promise, tagged } = ship(gh, {
+      uploadTries: 1,
+      post: async () => {
+        throw new Error('curl: (55) Send failure')
+      },
+    })
+    await expect(promise).rejects.toThrow('still a draft')
+    expect(tagged).toEqual([])
   })
 
   it('a clone that will not take the tag does not fail the release', async () => {

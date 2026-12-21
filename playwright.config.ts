@@ -86,7 +86,9 @@ const TIMING = [
 const SMOKE = ['boot.spec.ts']
 const MEASURE = ['scrub-cost.spec.ts']
 /** What a release is gated on: the editor mounts, the core edit flow, export, and every frame shape. About 2 min. */
-const RELEASE = ['boot.spec.ts', 'mvp.spec.ts', 'export.spec.ts', 'export-shapes.spec.ts']
+const RELEASE = ['boot.spec.ts', 'mvp.spec.ts', 'export.spec.ts']
+/** Every frame shape, about 3 min: only when the export code changed (patch.mjs sets 'export', 2026-12-22). */
+const RELEASE_EXPORT = ['export-shapes.spec.ts']
 const glob = (names: string[]): string[] => names.map((n) => `**/e2e/${n}`)
 
 // A timing spec that forgot quietBox would measure on a busy box and blame the app.
@@ -100,7 +102,7 @@ for (const name of TIMING) {
 
 // A release spec that was renamed or deleted matches nothing, and the release gate would pass
 // on the specs that are left without ever saying one is gone. Refuse to start instead.
-for (const name of RELEASE) {
+for (const name of [...RELEASE, ...RELEASE_EXPORT]) {
   if (!existsSync(new URL(`./e2e/${name}`, import.meta.url))) {
     throw new Error(`e2e/${name} is in the release set and does not exist`)
   }
@@ -146,7 +148,7 @@ export default defineConfig({
     },
   },
   projects: process.env.OLP_RELEASE
-    ? [{ name: 'release', testMatch: glob(RELEASE), retries: 1 }]
+    ? [{ name: 'release', testMatch: glob([...RELEASE, ...(process.env.OLP_RELEASE === 'export' ? RELEASE_EXPORT : [])]), retries: 1 }]
     : [
         { name: 'smoke', testMatch: glob(SMOKE) },
         { name: 'ui', testIgnore: glob([...SMOKE, ...TIMING, ...MEASURE]), dependencies: ['smoke'] },

@@ -61,6 +61,7 @@ import {
   fastRefusal,
   flakyTests,
   gateLanes,
+  holdReleaseLock,
   isTransientFailure,
   keepEvidence,
   loadToken,
@@ -79,6 +80,8 @@ import {
   SHIP_LOG,
   treeHash,
   treeWith,
+  releaseTestPlan,
+  touchesExport,
   unitTestPlan,
   versionInTree,
   withEnv,
@@ -112,6 +115,7 @@ if (!message && !verifyOnly) {
 // Every step is shown live AND kept in the ship log, so a failure after a 25
 // minute gate can always be read back. See runLogged in lib.mjs for the day
 // that cost.
+if (!verifyOnly) await holdReleaseLock()
 const shipLog = openShipLog(`ship: ${new Date().toISOString()}`)
 const run = (cmd, label, opts) => runLogged(cmd, label, shipLog, opts)
 // A plain line, on screen and in the ship log.
@@ -130,7 +134,7 @@ const stopIfMayBeLive = (version, e) => {
   console.error('')
   for (const line of live) console.error(line)
   console.error(`   The whole run is in ${SHIP_LOG}`)
-  process.exit(1)
+  process.exit(3) // auto-release.mjs stops for good on this one
 }
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).trim()
@@ -198,6 +202,19 @@ const startTree = treeHash()
 // tree over somebody else's work.
 const headAtStart = git('rev-parse', 'HEAD')
 
+// The hidden release (auto-release.mjs) ships finished commits only. Looked at on the very tree
+// this run would commit, so an edit saved a moment ago cannot slip in (2026-12-21).
+if (process.env.OLP_COMMITTED_ONLY && startTree !== git('rev-parse', `${headAtStart}^{tree}`)) {
+  console.error('There are edits nobody committed yet, so nothing was checked or released.')
+  process.exit(4)
+}
+// Only main is pushed, so a release made on another branch would tag the wrong commit.
+const onMain = () => git('rev-parse', '--abbrev-ref', 'HEAD') === 'main'
+if (!verifyOnly && !onMain()) {
+  console.error('❌ A release is only made from main. Nothing was checked, committed or released.')
+  process.exit(1)
+}
+
 // Second check, on the tree itself, still before the gate. It covers what the first cannot
 // see: a file that is already tracked or staged and has changed, or changed type.
 await stopIfRefusedAtStart(refusedAdds(startTree, headAtStart))
@@ -250,8 +267,11 @@ const gate = async (tree) => {
   // dependency main reaches for (what check-self-contained exists to catch), failed
   // in release.mjs after the version was already public. The release still rebuilds
   // after the bump, because the version is baked in.
-  const units = unitTestPlan()
-  const lanes = gateLanes(units, { calm: process.env.OLP_GATE_CALM === '1' })
+  // ⛔ A RELEASE IS SHORT SINCE 2026-12-22 (his words, beside RELEASE_TESTS in lib.mjs): the tests of
+  // what he cannot get back, and the tests of what changed since the last release.
+  const changed = !fullGate && lastTag ? changedBetween(lastTag, tree) : null
+  const units = changed ? releaseTestPlan(changed) : unitTestPlan()
+  const lanes = gateLanes(units, { calm: process.env.OLP_GATE_CALM === '1', lint: fullGate })
   tell(`\n▶ the ${fullGate ? 'FULL' : 'RELEASE'} gate: ${lanes.length === 1 ? 'the checks one after another, shown when they end' : `${lanes.length} lanes of checks at once, each one shown when it ends`}\n`)
   const checked = await runLanes(lanes, shipLog)
   // process.exit in fail() drops pending stream writes, so the red lane's block would be lost from the ship log.
@@ -334,7 +354,7 @@ const gate = async (tree) => {
         },
       })
       const tee = { out: keep(process.stdout), err: keep(process.stderr) }
-      await withEnv('OLP_RELEASE', '1', () => blockingBrowserRun('npx playwright test', 'end to end (release set)', tee))
+      await withEnv('OLP_RELEASE', !changed || touchesExport(changed) ? 'export' : '1', () => blockingBrowserRun('npx playwright test', 'end to end (release set)', tee))
       const flaky = flakyTests(Buffer.concat(said).toString('utf8'))
       if (flaky.count) {
         const kept = recordFlaky(flaky)
@@ -538,6 +558,7 @@ else if (plan.bump) {
 
 if (!plan.bump) {
   if (plan.push) await pushMain()
+  process.env.OLP_RELEASE_COMMIT = headAtStart
   try {
     await run('node scripts/release.mjs', `release v${shippedVersion}`)
   } catch (e) {
@@ -594,9 +615,22 @@ if (moved.length) {
       '   Let whatever is writing them finish, then run the same command again.\n',
   )
 }
+// A commit, an amended message or a branch switch during the gate moves HEAD and may leave the
+// files alone. The commit below would refuse, but only after the bump was on disk.
+if (git('rev-parse', 'HEAD') !== headAtStart || !onMain()) {
+  refuse('\n❌ A commit landed or the branch changed while the gate ran, so nothing was bumped or released. Run the same command again.\n')
+}
+const MANIFESTS = ['package.json', 'package-lock.json']
+const manifestBytes = MANIFESTS.map((f) => readFileSync(f))
+// ⛔ A BUMP THAT NEVER BECAME A COMMIT IS TAKEN BACK (2026-12-21). Left on disk it looks like
+// unfinished work, and every later hidden release would wait for it.
+const undoBump = (e) => {
+  if (git('rev-parse', 'HEAD') === headAtStart) MANIFESTS.forEach((f, i) => writeFileSync(f, manifestBytes[i]))
+  refuse(`\n❌ The release commit could not be made, so the version bump was taken back. Nothing was pushed or released.\n   ${e.message}\n`)
+}
 const current = versionInTree(gatedTree)
 const version = nextVersion(current, bump)
-await run(`npm version ${version} --no-git-tag-version`, `version bump (${bump}): ${current} to ${version}`)
+await run(`npm version ${version} --no-git-tag-version`, `version bump (${bump}): ${current} to ${version}`).catch(undoBump)
 const beyond = manifestsBeyondVersion(gatedTree, version)
 if (beyond.length) {
   refuse(
@@ -627,7 +661,13 @@ const body = [
   ...(skippingE2e ? [`${FAST_MARK}: docs only, so the browser suite did not run on this release.`] : []),
   'Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>',
 ]
-const commit = commitExactTree(releaseTree, `${message}\n\n${body.join('\n\n')}\n`, { parent: headAtStart })
+let commit = ''
+try {
+  commit = commitExactTree(releaseTree, `${message}\n\n${body.join('\n\n')}\n`, { parent: headAtStart })
+} catch (e) {
+  undoBump(e)
+}
+process.env.OLP_RELEASE_COMMIT = commit
 console.log(`\n✓ committed ${commit.slice(0, 7)}: exactly the tree the gate checked, plus the version bump`)
 const leftOut = git('status', '--porcelain')
 if (leftOut) console.log(`  Saved after the gate, so NOT in this release (still uncommitted):\n${leftOut}`)

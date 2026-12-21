@@ -89,7 +89,7 @@ await publishRelease({
   tag,
   assets,
   postAsset,
-  tagLocal: (t) => execFileSync('git', ['tag', '-f', t], { stdio: 'ignore' }),
+  tagLocal: (t, sha) => execFileSync('git', ['tag', '-f', t, sha], { stdio: 'ignore' }),
   notes: fastNotes(),
 })
 console.log(`   https://github.com/${OWNER}/${REPO}/releases/tag/${tag}`)

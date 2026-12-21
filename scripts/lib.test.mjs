@@ -112,6 +112,18 @@ describe('isTransientFailure', () => {
     expect(isTransientFailure('⨯ socket hang up  failedTask=build')).toBe(true)
   })
 
+  it("knows git's own words for a bad wire (2026-12-21), and not a refused login", () => {
+    for (const s of [
+      "fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com",
+      'Failed to connect to github.com port 443 after 21045 ms',
+      'Recv failure: Connection was reset',
+      'fatal: the remote end hung up unexpectedly',
+    ]) {
+      expect(isTransientFailure(s), s).toBe(true)
+    }
+    expect(isTransientFailure("fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: 403")).toBe(false)
+  })
+
   it('knows the other shapes of a bad wire', () => {
     for (const s of ['read ECONNRESET', 'ETIMEDOUT', 'getaddrinfo ENOTFOUND github.com', 'HTTP 503', 'RequestError: x']) {
       expect(isTransientFailure(s), s).toBe(true)
@@ -370,6 +382,8 @@ describe('isBigUpdate', () => {
     expect(isBigUpdate('v2.0.3', '2.0.4')).toBe(false)
     expect(isBigUpdate('v2.0.9', '2.0.10')).toBe(false)
     expect(isBigUpdate('v2.17.0', '2.17.1')).toBe(false)
+    // The same version again is a repair.
+    expect(isBigUpdate('v2.17.0', '2.17.0')).toBe(false)
   })
 
   // Under his numbering (2026-08-19) the ORDINARY ship moves the minor by one, so
@@ -1593,8 +1607,9 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
   })
 
   it('runs the checks that need no browser as the lanes gateLanes builds, all at once', () => {
-    expect(code).toMatch(/const units = unitTestPlan\(\)/)
-    expect(code).toMatch(/const lanes = gateLanes\(units, \{ calm: process\.env\.OLP_GATE_CALM === '1' \}\)/)
+    expect(code).toMatch(/const changed = !fullGate && lastTag \? changedBetween\(lastTag, tree\) : null/)
+    expect(code).toMatch(/const units = changed \? releaseTestPlan\(changed\) : unitTestPlan\(\)/)
+    expect(code).toMatch(/const lanes = gateLanes\(units, \{ calm: process\.env\.OLP_GATE_CALM === '1', lint: fullGate \}\)/)
     expect(code).toMatch(/await runLanes\(lanes, shipLog\)/)
     expect(code).toMatch(/if \(!checked\.ok\) fail\(checked\.failed\)/)
     // No lane is built by hand here, and no vitest run either.
@@ -1625,6 +1640,7 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
   it('the calm gate of the hidden release runs the very same steps, one after another', () => {
     const units = unitTestPlan({ files: ['src/a.test.ts'] })
     expect(gateLanes(units, { calm: true })).toEqual([gateLanes(units).flat()])
+    expect(gateLanes(units, { lint: false }).flat().map(([, label]) => label)).not.toContain('lint')
   })
 
   it('runs the clock tests alone once the lanes passed, and before the web build and the browser', () => {
@@ -1642,7 +1658,7 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
   })
 
   it('the release gate runs the release set with OLP_RELEASE set for that one step only', () => {
-    expect(code).toMatch(/withEnv\('OLP_RELEASE', '1', \(\) => blockingBrowserRun\('npx playwright test', /)
+    expect(code).toMatch(/withEnv\('OLP_RELEASE', !changed \|\| touchesExport\(changed\) \? 'export' : '1', \(\) => blockingBrowserRun\('npx playwright test', /)
     expect(code).not.toMatch(/process\.env\.OLP_RELEASE\s*=/)
   })
 
@@ -1653,9 +1669,10 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
       .filter((l) => !l.trim().startsWith('//'))
       .join('\n')
     // The release project is wired: only when OLP_RELEASE is set, alone, with one retry.
-    expect(cfg).toMatch(/projects: process\.env\.OLP_RELEASE\s*\?\s*\[\{ name: 'release', testMatch: glob\(RELEASE\), retries: 1 \}\]/)
-    // What a release is gated on. export-shapes since 2026-10-17: every frame shape exports.
-    expect(cfg).toMatch(/const RELEASE = \['boot\.spec\.ts', 'mvp\.spec\.ts', 'export\.spec\.ts', 'export-shapes\.spec\.ts'\]/)
+    expect(cfg).toMatch(/projects: process\.env\.OLP_RELEASE\s*\?\s*\[\{ name: 'release', testMatch: glob\(\[\.\.\.RELEASE, \.\.\.\(process\.env\.OLP_RELEASE === 'export' \? RELEASE_EXPORT : \[\]\)\]\), retries: 1 \}\]/)
+    // What a release is gated on. export-shapes (2026-10-17: every frame shape exports) joins when the export code changed.
+    expect(cfg).toMatch(/const RELEASE = \['boot\.spec\.ts', 'mvp\.spec\.ts', 'export\.spec\.ts'\]/)
+    expect(cfg).toMatch(/const RELEASE_EXPORT = \['export-shapes\.spec\.ts'\]/)
     // That is the only `retries:` in the file, so no other project and no top level setting retries.
     expect(cfg.match(/retries:/g)).toHaveLength(1)
   })
@@ -1665,8 +1682,9 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
       .split('\n')
       .filter((l) => !l.trim().startsWith('//'))
       .join('\n')
-    expect(cfg).toMatch(/for \(const name of RELEASE\) \{\s*if \(!existsSync\(new URL\(`\.\/e2e\/\$\{name\}`, import\.meta\.url\)\)\) \{\s*throw new Error\(/)
-    const names = JSON.parse(cfg.match(/const RELEASE = (\[[^\]]*\])/)[1].replace(/'/g, '"'))
+    expect(cfg).toMatch(/for \(const name of \[\.\.\.RELEASE, \.\.\.RELEASE_EXPORT\]\) \{\s*if \(!existsSync\(new URL\(`\.\/e2e\/\$\{name\}`, import\.meta\.url\)\)\) \{\s*throw new Error\(/)
+    const listed = (name) => JSON.parse(cfg.match(new RegExp(`const ${name} = (\\[[^\\]]*\\])`))[1].replace(/'/g, '"'))
+    const names = [...listed('RELEASE'), ...listed('RELEASE_EXPORT')]
     for (const name of names) expect(existsSync(new URL(`../e2e/${name}`, import.meta.url)), name).toBe(true)
   })
 
@@ -1685,7 +1703,7 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
     const at = code.indexOf('const tee = ')
     const block = code.slice(at, code.indexOf('const after = treeHash()'))
     expect(at).toBeGreaterThan(-1)
-    expect(block).toMatch(/^const tee = \{ out: keep\(process\.stdout\), err: keep\(process\.stderr\) \}\s*await withEnv\('OLP_RELEASE', '1', \(\) => blockingBrowserRun\('npx playwright test', '[^']+', tee\)\)/)
+    expect(block).toMatch(/^const tee = \{ out: keep\(process\.stdout\), err: keep\(process\.stderr\) \}\s*await withEnv\('OLP_RELEASE', [^\n]+, \(\) => blockingBrowserRun\('npx playwright test', '[^']+', tee\)\)/)
     expect(block).toMatch(/const flaky = flakyTests\(Buffer\.concat\(said\)\.toString\('utf8'\)\)/)
     expect(block).toMatch(/if \(flaky\.count\) \{\s*const kept = recordFlaky\(flaky\)\s*tell\(/)
     expect(block).not.toMatch(/\bfail\(|process\.exit/)

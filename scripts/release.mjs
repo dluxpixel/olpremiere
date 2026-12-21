@@ -8,7 +8,19 @@
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { isBigUpdate, loadToken, mayBeLiveReport, openShipLog, runLogged, runLoggedRetry, SHIP_LOG } from './lib.mjs'
+import {
+  changedBetween,
+  codeFiles,
+  holdReleaseLock,
+  isBigUpdate,
+  loadToken,
+  mayBeLiveReport,
+  openShipLog,
+  runLogged,
+  runLoggedRetry,
+  SHIP_LOG,
+  treeHash,
+} from './lib.mjs'
 
 /**
  * The last released tag, or '' when git cannot say. Never throws: a missing tag
@@ -22,6 +34,8 @@ const previousTag = () => {
     return ''
   }
 }
+
+await holdReleaseLock()
 
 const OUT = process.env.OLP_OUT || 'C:/Users/skyle/AppData/Local/olp-build/release'
 const token = loadToken()
@@ -39,9 +53,23 @@ console.log(`\n▶ Releasing OL Premiere v${version}\n`)
 // object. The rebuild worked and the cause is still unknown. See runLogged.
 const shipLog = openShipLog(`release: ${new Date().toISOString()}`)
 
+// ⛔ THE INSTALLER IS BUILT FROM THE FOLDER, NOT FROM THE COMMIT (2026-12-21), so code saved after
+// the gate could be inside it with nothing having checked it. patch.mjs names the commit it made;
+// the folder must match it before and after the compile. The build rewrites tsconfig.tsbuildinfo.
+const mustMatchCommit = () => {
+  const commit = process.env.OLP_RELEASE_COMMIT
+  if (!commit) return
+  const moved = codeFiles(changedBetween(`${commit}^{tree}`, treeHash())).filter((f) => f !== 'tsconfig.tsbuildinfo')
+  if (moved.length) {
+    throw new Error(`These files changed after the gate, so the installer would not match v${version}: ${moved.slice(0, 10).join(', ')}`)
+  }
+}
+
 try {
+  mustMatchCommit()
   // Purely local: a failure here is the code, so it fails once and says so.
   await runLogged('npm run build:electron', 'compile the desktop bundle', shipLog)
+  mustMatchCommit()
 
   // The installer ships NO node_modules, which is 200 MB he no longer uploads, and
   // that is only safe while the desktop bundle reaches for nothing but node
@@ -67,7 +95,8 @@ try {
   //
   // ⛔ Gated to a minor or major bump on purpose. He streams, and a window on camera
   // is the thing he asked me to stop doing. A patch ships on the static proof above.
-  if (isBigUpdate(previousTag(), version)) {
+  // Never from the hidden release (OLP_NO_WINDOW): nobody asked for a window at that moment.
+  if (!process.env.OLP_NO_WINDOW && isBigUpdate(previousTag(), version)) {
     await runLogged(
       `node scripts/smoke-packaged.mjs "${OUT}/win-unpacked/OL Premiere.exe"`,
       'the packaged app starts',

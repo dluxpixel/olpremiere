@@ -1,6 +1,7 @@
 // Shared release helpers.
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
@@ -94,7 +95,7 @@ const TAIL_CHARS = 8000
  * error retried three times is six wasted minutes and a confusing log, and worse,
  * it turns a repeatable failure into something that looks intermittent.
  */
-const TRANSIENT = /socket hang up|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ERR_STREAM_PREMATURE_CLOSE|RequestError|\b50[234]\b/i
+const TRANSIENT = /socket hang up|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ERR_STREAM_PREMATURE_CLOSE|RequestError|\b50[234]\b|could not resolve host|failed to connect to|connection was reset|connection reset by peer|connection timed out|operation timed out|unexpected disconnect|remote end hung up/i
 
 export function isTransientFailure(output) {
   // ⛔ A release that may already be live is never "the wire", whatever else the
@@ -197,6 +198,8 @@ export function isBigUpdate(prevTag, version) {
   const prev = parseVersion(prevTag)
   const next = parseVersion(version)
   if (!prev || !next) return true
+  // The same version again is the repair of a release, not a big one.
+  if (prev.major === next.major && prev.minor === next.minor && prev.patch === next.patch) return false
   const asString = `${next.major}.${next.minor}.${next.patch}`
   return asString !== nextVersion(prev, 'minor') && asString !== nextVersion(prev, 'fix')
 }
@@ -463,6 +466,94 @@ export function unitTestPlan({ files = aloneTestFiles() } = {}) {
   }
 }
 
+// --- the short release (2026-12-22) -------------------------------------------
+//
+// His words: "I think we should completely remove the tests, or just make them extremely short,
+// because they take so long. Literally so long, it's completely useless." and "Only keep the most
+// important ones." He was right: the unit tests were 540 s of a release, and in the five gates that
+// went red that week every red was a test that ran out of time, never a bug.
+//
+// So a release runs the tests below and the tests of what changed since the last release. No test
+// was deleted: `npm run verify` still runs every one, and only when somebody asks for it.
+//
+// What earned a place here, and nothing else does: what he cannot get back or would not notice.
+//   - his projects save, survive a crash and come back (they vanished four times)
+//   - his media copies are kept
+//   - an export makes the right file (the Phone shape shipped broken on 2026-10-15)
+//   - the updater works (when it breaks, no fix reaches him) and a release goes out whole
+export const RELEASE_TESTS = [
+  'electron/backups.test.ts',
+  'electron/backupWrite.test.ts',
+  'electron/closeGate.test.ts',
+  'electron/installWait.test.ts',
+  'electron/mediaStore.test.ts',
+  'electron/nativeExport.test.ts',
+  'electron/projectFiles.test.ts',
+  'electron/saveFiles.test.ts',
+  'electron/updateApply.test.ts',
+  'electron/updateFlow.test.ts',
+  'scripts/githubRelease.test.mjs',
+  'src/engine/export/export.test.ts',
+  'src/engine/export/exportPlan.test.ts',
+  'src/engine/export/nativeArgs.test.ts',
+  'src/engine/export/nativeExport.test.ts',
+  'src/persistence/schema.test.ts',
+  'src/state/autoBackup.test.ts',
+  'src/state/backupRestore.test.ts',
+  'src/state/closeSave.test.ts',
+  'src/state/crashRecovery.test.ts',
+  'src/state/diskProjects.test.ts',
+  'src/state/mediaMirror.test.ts',
+  'src/state/projectFile.test.ts',
+  'src/state/projectFileSave.test.ts',
+  'src/state/saveSettled.test.ts',
+]
+
+/** Did what makes an exported file change? Then every frame shape is exported once, for real. */
+export function touchesExport(changed) {
+  return changed.some((p) => /^(src\/engine\/(export|render)\/|electron\/(nativeExport|exportArgs)\.ts$)/.test(p))
+}
+
+/** Every test file vitest would run, repo relative, sorted. */
+export function allTestFiles(root = process.cwd()) {
+  return testFilesMatching(/^/, root)
+}
+
+/**
+ * The unit test files of a release: RELEASE_TESTS, the test files that changed, and the tests that
+ * sit beside a changed file under its name (store.ts brings store.test.ts and storeUndo.test.ts).
+ * Conversion code brings the tests that run the real ffmpeg.
+ *
+ * lib.test.mjs is left out unless it is asked for by name: it checks the release scripts, which are
+ * not in the app, it takes minutes, and whoever changes them runs it by hand.
+ */
+export function releaseTestFiles(changed, { all = allTestFiles(), heavy = realFfmpegTestFiles() } = {}) {
+  const want = new Set(RELEASE_TESTS)
+  const stem = (p) => p.replace(/\.[^./]+$/, '')
+  for (const p of changed) {
+    if (/\.test\.[a-z]+$/.test(p)) want.add(p)
+    else if (/\.(tsx?|mjs)$/.test(p)) for (const t of all) if (t.startsWith(stem(p)) && !t.slice(stem(p).length).includes('/')) want.add(t)
+    if (/^electron\/(remux|proxy)[^/]*\.ts$/.test(p)) for (const t of heavy) want.add(t)
+  }
+  want.delete('scripts/lib.test.mjs')
+  return all.filter((t) => want.has(t))
+}
+
+/**
+ * The two vitest commands of a release, same shape as unitTestPlan. A change so wide that its tests
+ * do not fit on a Windows command line gets the whole suite instead: that one is worth it.
+ */
+export function releaseTestPlan(changed, { files = releaseTestFiles(changed), quiet = aloneTestFiles() } = {}) {
+  const limits = `--testTimeout=${GATE_TEST_TIMEOUT_MS} --hookTimeout=${GATE_TEST_TIMEOUT_MS}`
+  const alone = files.filter((f) => quiet.includes(f))
+  const main = files.filter((f) => !quiet.includes(f))
+  if (main.join(' ').length > 6000) return unitTestPlan()
+  return {
+    main: `npx vitest run ${limits} ${main.join(' ')}`,
+    alone: alone.length ? `npx vitest run --no-file-parallelism ${limits} ${alone.join(' ')}` : null,
+  }
+}
+
 /**
  * The four lanes of step 1 of the gate (patch.mjs), as `[cmd, label]` steps for runLanes. Each
  * lane is a line of steps that depend on each other; the lanes share nothing. Built here, not in
@@ -472,11 +563,13 @@ export function unitTestPlan({ files = aloneTestFiles() } = {}) {
  * `calm` runs the very same steps one after another, as one lane. The hidden auto release uses it
  * (2026-12-21): nobody waits for that one, and on a PC in its quiet power mode the four lanes slowed
  * the unit tests from 103 s to over 500, so each gate went red on another test that ran out of time.
+ *
+ * `lint` is off in a release since 2026-12-22: it finds style, and never found a bug that shipped.
  */
-export function gateLanes(units, { calm = false } = {}) {
+export function gateLanes(units, { calm = false, lint = true } = {}) {
   const lanes = [
     [['npx tsc --noEmit', 'typecheck (renderer)']],
-    [['npx eslint .', 'lint']],
+    ...(lint ? [[['npx eslint .', 'lint']]] : []),
     [[units.main, 'unit tests']],
     [
       ['npx tsc -p tsconfig.electron.json --noEmit', 'typecheck (electron)'],
@@ -982,4 +1075,47 @@ export function recordFlaky({ count, names }, { root = EVIDENCE_DIR, now = new D
   } catch {
     return null
   }
+}
+
+// --- one release at a time (2026-12-21) ----------------------------------------
+//
+// The hidden release and a hand run use the same output folder, and publishing starts by
+// deleting any release with the same version, so two at once can take a live one down. The
+// lock is a Windows named pipe and not a file: taking it is one step, and Windows lets go of it
+// when the process ends for any reason, so a crash or a shutdown never leaves a stale lock.
+
+export const RELEASE_PIPE = process.env.OLP_RELEASE_PIPE || '\\\\.\\pipe\\olp-release'
+
+/** The lock (a server that does not keep the process alive), or null when somebody holds it. */
+export function takeReleaseLock(name = RELEASE_PIPE) {
+  return new Promise((resolve, reject) => {
+    const server = createServer((socket) => socket.destroy())
+    server.once('error', (e) => (e.code === 'EADDRINUSE' || e.code === 'EACCES' ? resolve(null) : reject(e)))
+    server.listen(name, () => {
+      server.unref()
+      resolve(server)
+    })
+  })
+}
+
+/** For patch.mjs and release.mjs: hold the lock, unless the script that started this one does. */
+export async function holdReleaseLock(env = process.env) {
+  if (env.OLP_RELEASE_LOCK === '1') return
+  if (!(await takeReleaseLock())) {
+    console.error('❌ Another release is running on this PC right now, so nothing was done here. Every commit on main goes out by itself.')
+    process.exit(1)
+  }
+  env.OLP_RELEASE_LOCK = '1'
+}
+
+/** One line for a hidden release: what its commits say, oldest first, whole subjects only. */
+export function releaseMessage(subjects, max = 180) {
+  const all = [...new Set(subjects)]
+  const taken = []
+  for (const s of all) {
+    if (taken.length && [...taken, s].join('; ').length > max) break
+    taken.push(s.length > max ? `${s.slice(0, max).replace(/\s+\S*$/, '')}...` : s)
+  }
+  const rest = all.length - taken.length
+  return taken.join('; ') + (rest ? `; and ${rest} more` : '')
 }
