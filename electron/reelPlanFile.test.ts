@@ -170,6 +170,28 @@ describe('importing a reel plan', () => {
   })
 })
 
+describe('what a reel is called', () => {
+  it("is the maker's own name for it when the plan has one", async () => {
+    const file = writePlan((p) => (p.source.reel = '  20261217-dirty-bulk '))
+    expect(await importReelPlanFromPath(file)).toMatchObject({ status: 'plan', name: '20261217-dirty-bulk' })
+  })
+
+  it('is the folder of a reel-plan.json without one, whatever else the plan says', async () => {
+    for (const reel of [undefined, '', '   ', 7]) {
+      const file = writePlan((p) => (p.source.reel = reel))
+      expect(await importReelPlanFromPath(file)).toMatchObject({ status: 'plan', name: path.basename(dir) })
+    }
+    const file = writePlan((p) => delete p.source)
+    expect(await importReelPlanFromPath(file)).toMatchObject({ status: 'plan', name: path.basename(dir) })
+  })
+
+  it('is the name of a plan file called anything else', async () => {
+    const other = path.join(dir, 'squat-day.json')
+    writeFileSync(other, readFileSync(writePlan(), 'utf8'))
+    expect(await importReelPlanFromPath(other)).toMatchObject({ status: 'plan', name: 'squat-day' })
+  })
+})
+
 describe('only a path on a drive is touched', () => {
   // path.isAbsolute takes all three of these, and a stat on a share leaks his sign-in hash.
   const share = '\\\\host\\share\\a.mp4'
@@ -440,32 +462,74 @@ describe('a reel plan dragged onto the window', () => {
     expect(r.status).toBe('plan')
     if (r.status !== 'plan') return
     expect(r.plan.clips.map((c) => path.basename(c.path))).toEqual(['clip1.mp4', 'clip2.mp4'])
+    // Left out, and said so: he is told which.
+    expect(r.unused).toEqual(['clip10.mp4'])
   })
 
   it('takes only videos on a drive from a drop: no shares, no other files', async () => {
     const r = await importReelPlanDropped([askPlan(1), '\\\\host\\share\\a.mp4', real('notes.txt'), 'relative.mp4', 42])
-    expect(r).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+    expect(r).toEqual({ status: 'waiting', fileName: 'reel-plan.json', name: path.basename(dir), clips: 1 })
   })
 
   it('a plan dropped without its clip waits, and the next videos dropped fill it', async () => {
     const plan = askPlan(1)
-    expect(await importReelPlanDropped([plan])).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+    expect(await importReelPlanDropped([plan])).toEqual({
+      status: 'waiting',
+      fileName: 'reel-plan.json',
+      name: path.basename(dir),
+      clips: 1,
+    })
     expect(reelPlanWaiting()).toBe(true)
     await expect(readReelClip('clip1', 0, 1)).rejects.toThrow(/Refused/)
     const r = await fillReelPlanDropped([real('later.mp4')])
     expect(r.status).toBe('plan')
     if (r.status === 'plan') expect(path.basename(r.plan.clips[0].path)).toBe('later.mp4')
+    // The page has not built the reel yet, and it may not manage to: it ends the wait itself.
+    expect(reelPlanWaiting()).toBe(true)
+    cancelReelPlanWaiting()
+    expect(reelPlanWaiting()).toBe(false)
+  })
+
+  it('a reel the page could not build is filled again by the same clip, or by another', async () => {
+    await importReelPlanDropped([askPlan(1)])
+    const clip = real('IMG_1.MOV')
+    expect((await fillReelPlanDropped([clip])).status).toBe('plan')
+    const again = await fillReelPlanDropped([clip])
+    expect(again.status === 'plan' && again.plan.clips[0].path).toBe(clip)
+    const other = await fillReelPlanDropped([real('IMG_2.MOV')])
+    expect(other.status === 'plan' && path.basename(other.plan.clips[0].path)).toBe('IMG_2.MOV')
+  })
+
+  it('a clip that is gone is refused and the plan goes on waiting; a plan that is gone waits for nothing', async () => {
+    const plan = askPlan(1)
+    await importReelPlanDropped([plan])
+    expect(await fillReelPlanDropped([path.join(dir, 'gone.mp4')])).toMatchObject({ status: 'refused', waiting: true })
+    expect(reelPlanWaiting()).toBe(true)
+    rmSync(plan)
+    const r = await fillReelPlanDropped([real('here.mp4')])
+    expect(r).toEqual({ status: 'refused', problems: [`The reel plan could not be read: ${plan}`] })
     expect(reelPlanWaiting()).toBe(false)
   })
 
   it('keeps waiting while drops bring too few videos, counts down, and keeps what each drop gave', async () => {
     expect(await importReelPlanDropped([askPlan(3), real('c.mp4')])).toMatchObject({ status: 'waiting', clips: 2 })
-    expect(await fillReelPlanDropped([real('a.mp4')])).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+    expect(await fillReelPlanDropped([real('a.mp4')])).toMatchObject({ status: 'waiting', clips: 1 })
     expect(reelPlanWaiting()).toBe(true)
     const r = await fillReelPlanDropped([real('b.mp4')])
     expect(r.status).toBe('plan')
     // In the order they were dropped.
     if (r.status === 'plan') expect(r.plan.clips.map((c) => path.basename(c.path))).toEqual(['c.mp4', 'a.mp4', 'b.mp4'])
+  })
+
+  it('a clip an earlier drop gave does not fill a second place when it is dropped again', async () => {
+    const one = real('clip1.mp4')
+    expect(await importReelPlanDropped([askPlan(2), one])).toMatchObject({ status: 'waiting', clips: 1 })
+    expect(await fillReelPlanDropped([one.toUpperCase()])).toMatchObject({ status: 'waiting', clips: 1 })
+    const r = await fillReelPlanDropped([one, real('clip2.mp4')])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips.map((c) => path.basename(c.path))).toEqual(['clip1.mp4', 'clip2.mp4'])
+    expect(r.unused).toBeUndefined()
   })
 
   it('videos with no plan waiting are refused, never imported as a plan', async () => {
@@ -490,6 +554,28 @@ describe('a reel plan dragged onto the window', () => {
     if (r.status !== 'plan') return
     expect(r.files.map((f) => f.id)).toEqual(['c1', 'c2', 'c3'])
     expect(r.files.some((f) => f.chosen)).toBe(false)
+    expect(r.unused).toEqual(['other.mp4'])
+  })
+
+  it('a video the plan names by its path never fills the "ask" clip beside it', async () => {
+    writePlan((p) => {
+      p.clips = [p.clips[0], { id: 'me', path: 'ask' }]
+      p.timeline = [
+        { clip: 'c1', src_in: 0, src_out: 2, at: 0 },
+        { clip: 'me', src_in: 0, src_out: 2, at: 2 },
+      ]
+    })
+    // The folder also holds the fixture's other two clips, which this plan does not name.
+    rmSync(path.join(dir, 'IMG_4411.MOV'))
+    rmSync(path.join(dir, 'IMG_4412.MP4'))
+    expect(await importReelPlanDropped([dir])).toMatchObject({ status: 'waiting', clips: 1 })
+    real('IMG_9000.MOV')
+    const r = await importReelPlanDropped([dir])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips.map((c) => path.basename(c.path))).toEqual(['IMG_4410.MOV', 'IMG_9000.MOV'])
+    // It is in the reel, so it is not called unused either.
+    expect(r.unused).toBeUndefined()
   })
 
   it('a drop that names no plan path is refused', async () => {
@@ -519,7 +605,79 @@ describe('a reel plan dragged onto the window', () => {
 
   it('a reel folder with no clip yet waits for one, like a plan dropped alone', async () => {
     askPlan(1)
-    expect(await importReelPlanDropped([dir])).toEqual({ status: 'waiting', fileName: 'reel-plan.json', clips: 1 })
+    expect(await importReelPlanDropped([dir])).toEqual({
+      status: 'waiting',
+      fileName: 'reel-plan.json',
+      name: path.basename(dir),
+      clips: 1,
+    })
+  })
+
+  it("never takes the maker's own preview or reel video for his clip, however it arrives", async () => {
+    const plan = askPlan(1)
+    const preview = real('preview.mp4')
+    const reel = real('REEL.MP4')
+    // The folder alone, the folder with its own files, and the files without the folder.
+    for (const drop of [[dir], [dir, plan, preview, reel], [plan, preview, reel]]) {
+      expect(await importReelPlanDropped(drop)).toMatchObject({ status: 'waiting', clips: 1 })
+    }
+    // Dropped later, on the plan that waits.
+    expect(await fillReelPlanDropped([preview])).toMatchObject({ status: 'waiting', clips: 1 })
+    expect(await fillReelPlanDropped([dir])).toMatchObject({ status: 'waiting', clips: 1 })
+    // His clip wins although its name sorts after both, and they are not called unused.
+    const clip = real('VID_1.mp4')
+    const r = await importReelPlanDropped([dir])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips[0].path).toBe(clip)
+    expect(r.unused).toBeUndefined()
+  })
+
+  it('leaves out the preview of another reel one folder down', async () => {
+    askPlan(1)
+    mkdirSync(path.join(dir, 'old'), { recursive: true })
+    writeFileSync(path.join(dir, 'old', 'reel-plan.json'), '{}')
+    writeFileSync(path.join(dir, 'old', 'preview.mp4'), 'x')
+    expect(await importReelPlanDropped([dir])).toMatchObject({ status: 'waiting', clips: 1 })
+  })
+
+  it('takes a clip of his called preview from any other folder', async () => {
+    const elsewhere = mkdtempSync(path.join(root, 'phone-'))
+    const his = path.join(elsewhere, 'preview.mp4')
+    writeFileSync(his, 'his own')
+    const r = await importReelPlanDropped([askPlan(1), his])
+    expect(r.status === 'plan' && r.plan.clips[0].path).toBe(his)
+  })
+
+  /** A reel folder of its own inside this test's folder: a one clip plan and the files named. */
+  function reelFolder(name: string, files: string[]): string {
+    const text = readFileSync(askPlan(1), 'utf8')
+    const at = path.join(dir, name)
+    mkdirSync(at)
+    writeFileSync(path.join(at, 'reel-plan.json'), text)
+    for (const f of files) writeFileSync(path.join(at, f), `bytes of ${f}`)
+    return at
+  }
+
+  it('several reels in one drop: the first with its own clip, and how many were left', async () => {
+    const a = reelFolder('a', ['IMG_0009.MOV'])
+    const b = reelFolder('b', ['IMG_0004.MOV'])
+    const r = await importReelPlanDropped([a, b])
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.name).toBe('a')
+    expect(r.plan.clips[0].path).toBe(path.join(a, 'IMG_0009.MOV'))
+    expect(r.otherPlans).toBe(1)
+    // The other reel's clip is that reel's, not a leftover of this one.
+    expect(r.unused).toBeUndefined()
+  })
+
+  it("the first of several reels waits for its own clip, and never takes the other reel's", async () => {
+    const drop = [reelFolder('a', []), reelFolder('b', ['IMG_0004.MOV'])]
+    expect(await importReelPlanDropped(drop)).toMatchObject({ status: 'waiting', name: 'a', clips: 1, otherPlans: 1 })
+    // A clip dropped beside the folders is in neither of them, so it is for the first.
+    const r = await importReelPlanDropped([...drop, real('loose.mp4')])
+    expect(r.status === 'plan' && path.basename(r.plan.clips[0].path)).toBe('loose.mp4')
   })
 
   it('a folder with no reel-plan.json is not a reel', async () => {

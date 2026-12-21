@@ -15,6 +15,7 @@ const HOME: ToastPlacement = { corner: 'br', covered: false }
 export function Toaster() {
   const toasts = useToasts((s) => s.toasts)
   const dismiss = useToasts((s) => s.dismiss)
+  const close = useToasts((s) => s.close)
   const hold = useToasts((s) => s.hold)
   const release = useToasts((s) => s.release)
   const menuOpen = useContextMenu((s) => s.open)
@@ -94,8 +95,8 @@ export function Toaster() {
           onPointerLeave={() => release(t.id)}
           className={`pointer-events-auto flex max-w-[420px] animate-[toast-in_140ms_ease-out] items-center gap-3 rounded-overlay border bg-bg-elevated px-3 py-2 text-ui text-text-primary shadow-pop ${kindClasses[t.kind]}`}
         >
-          {/* The message dismisses; a separate action button (e.g. Undo) does not. */}
-          <button onClick={() => dismiss(t.id)} className="min-w-0 break-words text-left">
+          {/* The message closes it; a separate action button (e.g. Undo) does not. */}
+          <button onClick={() => close(t.id)} className="min-w-0 break-words text-left">
             {t.message}
           </button>
           {t.action && (

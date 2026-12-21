@@ -38,6 +38,14 @@ describe('filesOf', () => {
     expect(files.map((f) => f.name)).toEqual(['a.mp4', 'b.mp4', 'c.mov', 'd.wav', 'loose.png'])
   })
 
+  it('stops at the depth asked for: the files dropped, then the ones straight inside a folder', async () => {
+    const reels = dirEntry('reels', [fileEntry('top.mp4'), dirEntry('monday', [fileEntry('reel-plan.json')])])
+    const names = async (depth: number) => (await filesOf([reels, fileEntry('loose.png')], depth)).map((f) => f.name)
+    expect(await names(0)).toEqual(['loose.png'])
+    expect(await names(1)).toEqual(['top.mp4', 'loose.png'])
+    expect(await names(2)).toEqual(['top.mp4', 'reel-plan.json', 'loose.png'])
+  })
+
   it('is empty for nothing', async () => {
     expect(await filesOf([])).toEqual([])
   })

@@ -116,12 +116,6 @@ export function newReelPlanProject(plan: ReelPlan, name: string): Project {
   }
 }
 
-/** A name for the project from the plan file's name: no extension, or "Reel plan". */
-export function reelPlanProjectName(fileName: string): string {
-  const base = fileName.replace(/\.json$/i, '').trim()
-  return base.length > 0 ? base : 'Reel plan'
-}
-
 // ---- time on the frame grid -------------------------------------------------
 
 interface Span {
@@ -261,7 +255,8 @@ export function applyReelPlan(
 ): ReelPlanBuild {
   const fps = plan.fps
   const warnings: string[] = []
-  const limitF = toFrame(plan.duration, fps)
+  // Where the reel ends. A last shot that runs a hair short pulls it in, below.
+  let limitF = toFrame(plan.duration, fps)
   const loopClips = extras.loopClips ?? new Set<string>()
   let seq: Sequence = { ...base, fps, width: REEL_FRAME.w, height: REEL_FRAME.h }
 
@@ -342,6 +337,10 @@ export function applyReelPlan(
     }
     pushPiece(span.startF, frames)
   })
+  // The last shot has no next one to cover the frames it ran short, so a card over it
+  // held the reel open on a few black frames. The reel ends where the picture ends.
+  const lastEndF = shotSpans.length > 0 ? shotSpans[shotSpans.length - 1].endF : 0
+  if (debtF > 0 && lastEndF >= limitF) limitF = Math.min(limitF, lastEndF - debtF)
   seq = withTrackClips(seq, v1.id, videoClips)
   if (a1) seq = withTrackClips(seq, a1.id, audioClips)
 

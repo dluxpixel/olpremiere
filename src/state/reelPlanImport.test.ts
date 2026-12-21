@@ -12,7 +12,19 @@ import type { ReelPlan } from '../../electron/reelPlan'
 import { newProject, type MediaAsset, type Project } from '../engine/types'
 
 const saved = new Map<string, Project>()
-const toasts: { message: string; kind?: string; action?: unknown }[] = []
+interface Shown {
+  message: string
+  kind?: string
+  action?: unknown
+}
+const toasts: Shown[] = []
+interface ShownOptions {
+  durationMs?: number
+  replaceKey?: string
+  onClose?: () => void
+}
+/** The keyed toasts still on screen (the waiting one), with how they were shown. */
+const up = new Map<string, Shown & { opts: ShownOptions }>()
 const h = vi.hoisted(() => ({
   importFiles: vi.fn<(files: File[], opts?: unknown) => Promise<string[]>>(),
 }))
@@ -20,8 +32,12 @@ const h = vi.hoisted(() => ({
 vi.mock('./toasts', () => ({
   useToasts: {
     getState: () => ({
-      show: (message: string, kind?: string, action?: unknown) => {
+      show: (message: string, kind?: string, action?: unknown, opts?: ShownOptions) => {
         toasts.push({ message, kind, action })
+        if (opts?.replaceKey) up.set(opts.replaceKey, { message, kind, action, opts })
+      },
+      dismissKey: (key: string) => {
+        up.delete(key)
       },
     }),
   },
@@ -78,6 +94,7 @@ function planAnswer(): ReelPlanImportResult {
     status: 'plan',
     plan,
     fileName: 'reel-plan.json',
+    name: 'reel-plan',
     files: plan.clips.map((c) => ({ id: c.id, name: `${c.id}.mp4`, size: 10, mime: 'video/mp4' })),
     overlays: [],
   }
@@ -101,6 +118,7 @@ function gymAnswer(): ReelPlanImportResult {
     status: 'plan',
     plan,
     fileName: 'reel-plan.json',
+    name: 'reel-plan',
     files: [{ id: 'clip', name: 'IMG_1.MOV', size: 10, mime: 'video/quicktime', chosen: true }],
     overlays: [
       { id: 'overlay-0', name: 'card1.png', size: 10, mime: 'image/png' },
@@ -155,6 +173,7 @@ let before: Project
 beforeEach(() => {
   resetReelPlanWaitingForTests()
   toasts.length = 0
+  up.clear()
   saved.clear()
   h.importFiles.mockReset()
   openWhenImporting.id = ''
@@ -400,6 +419,20 @@ describe('one import at a time', () => {
     expect(api.reelPlanImport).toHaveBeenCalledTimes(2)
   })
 
+  it('files dropped while one runs are not taken, and he is told', async () => {
+    let release: (r: ReelPlanImportResult) => void = () => {}
+    const api = shell(() => new Promise<ReelPlanImportResult>((resolve) => (release = resolve)))
+    const first = importReelPlanDropped([new File(['{}'], 'reel-plan.json')])
+    await importReelPlanDropped([new File(['{}'], 'reel-plan.json')])
+    await fillReelPlanDropped([new File(['v'], 'IMG_1.MOV')])
+    expect(api.reelPlanImportDrop).toHaveBeenCalledTimes(1)
+    expect(api.reelPlanFillDrop).not.toHaveBeenCalled()
+    const busy = 'Another reel is still being built. Drop this one again when it is done'
+    expect(toasts.map((t) => t.message)).toEqual([busy, busy])
+    release({ status: 'cancelled' })
+    await first
+  })
+
   it('a refused plan makes no project and says every problem', async () => {
     const api = shell(async () => ({ status: 'refused', problems: ['clips[1]: the file is missing'] }))
     await importReelPlan()
@@ -412,7 +445,10 @@ describe('one import at a time', () => {
 })
 
 describe('a reel plan dragged onto the window', () => {
-  const waiting: ReelPlanImportResult = { status: 'waiting', fileName: 'reel-plan.json', clips: 1 }
+  const waiting: ReelPlanImportResult = { status: 'waiting', fileName: 'reel-plan.json', name: 'reel-plan', clips: 1 }
+  const WAIT = 'reel-plan-waiting'
+  const planFile = () => new File(['{}'], 'reel-plan.json')
+  const clipFile = () => new File(['v'], 'IMG_1.MOV')
 
   it('a plan that waits for its clip says so, makes no project, and the next videos fill it', async () => {
     const api = shell(async () => waiting)
@@ -433,10 +469,126 @@ describe('a reel plan dragged onto the window', () => {
     expect(api.reelPlanFillDrop).toHaveBeenCalledWith([clip])
     expect(reelPlanIsWaiting()).toBe(false)
     expect(toasts.at(-1)).toMatchObject({ kind: 'success', message: 'Built “reel-plan” from the reel plan: 4 shots' })
+    // The wait is over here, in main and on screen.
+    expect(api.reelPlanCancelWait).toHaveBeenCalledTimes(1)
+    expect(up.has(WAIT)).toBe(false)
+  })
+
+  it('the waiting toast stays for a day, and closing it without Cancel lets the plan go too', async () => {
+    const api = shell(async () => waiting)
+    await importReelPlanDropped([planFile()])
+    const toast = up.get(WAIT)
+    expect(toast?.opts.durationMs).toBe(24 * 60 * 60 * 1000)
+    toast?.opts.onClose?.()
+    expect(reelPlanIsWaiting()).toBe(false)
+    expect(up.has(WAIT)).toBe(false)
+    expect(api.reelPlanCancelWait).toHaveBeenCalledTimes(1)
+  })
+
+  it('a clip dropped while the open edit cannot be left: the plan goes on waiting, and the next drop fills it', async () => {
+    const api = shell(async () => waiting)
+    await importReelPlanDropped([planFile()])
+    api.reelPlanFillDrop.mockImplementation(async () => planAnswer())
+    useImportProgress.setState({ total: 1, done: 0, name: 'x', step: 'Reading', frac: 0 })
+
+    await fillReelPlanDropped([clipFile()])
+
+    expect(useStore.getState().project.id).toBe(before.id)
+    expect(reelPlanIsWaiting()).toBe(true)
+    expect(api.reelPlanCancelWait).not.toHaveBeenCalled()
+    // Why it did not go, and that it still waits.
+    expect(toasts.some((t) => /still coming into this edit/.test(t.message))).toBe(true)
+    expect(up.get(WAIT)?.message).toBe('“reel-plan” is ready. Drag the clip for it onto the window')
+
+    useImportProgress.setState({ total: 0, done: 0, name: '', step: '', frac: 0 })
+    bringIn(3)
+    await fillReelPlanDropped([clipFile()])
+    expect(toasts.at(-1)).toMatchObject({ kind: 'success' })
+    expect(reelPlanIsWaiting()).toBe(false)
+    expect(up.has(WAIT)).toBe(false)
+  })
+
+  it('a clip that will not import leaves the plan waiting, and says so again', async () => {
+    const api = shell(async () => waiting)
+    await importReelPlanDropped([planFile()])
+    api.reelPlanFillDrop.mockImplementation(async () => planAnswer())
+    bringIn(2)
+    await fillReelPlanDropped([clipFile()])
+    expect(useStore.getState().project.id).toBe(before.id)
+    expect(toasts.map((t) => t.message)).toContain('A clip of the reel plan could not be imported, so no project was made')
+    expect(reelPlanIsWaiting()).toBe(true)
+    expect(up.has(WAIT)).toBe(true)
+  })
+
+  it('a refused fill follows main: still waiting when a clip was wrong, over when the plan was', async () => {
+    const api = shell(async () => waiting)
+    await importReelPlanDropped([planFile()])
+    api.reelPlanFillDrop.mockImplementation(async () => ({ status: 'refused', problems: ['gone'], waiting: true }))
+    await fillReelPlanDropped([clipFile()])
+    expect(reelPlanIsWaiting()).toBe(true)
+    expect(up.has(WAIT)).toBe(true)
+    api.reelPlanFillDrop.mockImplementation(async () => ({ status: 'refused', problems: ['no plan'] }))
+    await fillReelPlanDropped([clipFile()])
+    expect(reelPlanIsWaiting()).toBe(false)
+    expect(up.has(WAIT)).toBe(false)
+  })
+
+  it('a drop that brought no new clip says so instead of looking ignored', async () => {
+    shell(async () => waiting)
+    await importReelPlanDropped([planFile()])
+    await fillReelPlanDropped([new File(['v'], 'preview.mp4')])
+    expect(toasts.map((t) => t.message)).toContain('That drop held no new clip for “reel-plan”, so it still waits')
+    expect(reelPlanIsWaiting()).toBe(true)
+    expect(up.has(WAIT)).toBe(true)
+  })
+
+  it('the Import reel plan button lets a waiting plan go, and its toast with it', async () => {
+    const api = shell(async () => waiting)
+    await importReelPlanDropped([planFile()])
+    api.reelPlanImport.mockImplementation(async () => ({ status: 'cancelled' }))
+    await importReelPlan()
+    expect(reelPlanIsWaiting()).toBe(false)
+    expect(up.has(WAIT)).toBe(false)
+  })
+
+  it('names the videos the plan had no place for', async () => {
+    shell(async () => ({ ...planAnswer(), unused: ['IMG_2.MOV'] }) as ReelPlanImportResult)
+    bringIn(3)
+    await importReelPlanDropped([planFile()])
+    expect(toasts.at(-1)).toMatchObject({
+      kind: 'success',
+      message: 'Built “reel-plan” from the reel plan: 4 shots. 1 other video was not used: IMG_2.MOV',
+    })
+  })
+
+  it('names a few unused videos and counts the rest', async () => {
+    shell(async () => ({ ...planAnswer(), unused: ['a.mp4', 'b.mp4', 'c.mp4', 'd.mp4', 'e.mp4'] }) as ReelPlanImportResult)
+    bringIn(3)
+    await importReelPlanDropped([planFile()])
+    expect(toasts.at(-1)?.message).toBe(
+      'Built “reel-plan” from the reel plan: 4 shots. 5 other videos were not used: a.mp4, b.mp4, c.mp4 and 2 more',
+    )
+  })
+
+  it('says when a drop held more reels than the one it used', async () => {
+    shell(async () => ({ ...waiting, otherPlans: 1 }) as ReelPlanImportResult)
+    await importReelPlanDropped([planFile()])
+    expect(toasts.map((t) => t.message)).toEqual([
+      'Only the first reel in that drop was read. The other one was not, so drop it on its own',
+      '“reel-plan” is ready. Drag the clip for it onto the window',
+    ])
+  })
+
+  it('wears the name main gives, on the project and in the toast', async () => {
+    shell(async () => ({ ...planAnswer(), name: '20261217-dirty-bulk' }) as ReelPlanImportResult)
+    bringIn(3)
+    await importReelPlanDropped([planFile()])
+    expect(useStore.getState().project.name).toBe('20261217-dirty-bulk')
+    expect(toasts.at(-1)?.message).toBe('Built “20261217-dirty-bulk” from the reel plan: 4 shots')
   })
 
   it('counts the clips still needed when a plan needs more than one', async () => {
-    shell(async () => ({ status: 'waiting', fileName: 'squat-day.json', clips: 2 }))
+    shell(async () => ({ status: 'waiting', fileName: 'squat-day.json', name: 'squat-day', clips: 2 }))
     await importReelPlanDropped([new File(['{}'], 'squat-day.json')])
     expect(toasts[0].message).toBe('“squat-day” is ready. Drag 2 clips for it onto the window')
   })

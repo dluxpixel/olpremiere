@@ -53,19 +53,21 @@ const fileOf = (entry: DropEntry): Promise<File | null> =>
 /**
  * Asynchronous half: every file under the entries, folders walked in full,
  * hidden files (a leading dot, and Windows' desktop.ini and Thumbs.db) left out.
+ * `depth` stops the walk early: 0 is the files dropped themselves, 1 adds the ones
+ * straight inside a dropped folder.
  */
-export async function filesOf(entries: readonly DropEntry[]): Promise<File[]> {
+export async function filesOf(entries: readonly DropEntry[], depth = Infinity): Promise<File[]> {
   const out: File[] = []
   const skip = (name: string): boolean => name.startsWith('.') || /^(desktop\.ini|thumbs\.db)$/i.test(name)
-  const walk = async (entry: DropEntry): Promise<void> => {
+  const walk = async (entry: DropEntry, left: number): Promise<void> => {
     if (skip(entry.name)) return
     if (entry.isFile) {
       const f = await fileOf(entry)
       if (f) out.push(f)
       return
     }
-    if (entry.isDirectory) for (const child of await readAll(entry)) await walk(child)
+    if (entry.isDirectory && left > 0) for (const child of await readAll(entry)) await walk(child, left - 1)
   }
-  for (const e of entries) await walk(e)
+  for (const e of entries) await walk(e, depth)
   return out
 }

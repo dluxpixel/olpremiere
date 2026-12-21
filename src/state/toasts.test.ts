@@ -92,3 +92,40 @@ describe('the stack', () => {
     expect(messages()).toEqual(['Clip deleted', 'file 2 could not be read', 'file 3 could not be read', 'file 4 could not be read', 'file 5 could not be read'])
   })
 })
+
+describe('a toast that stands for something still going on', () => {
+  const cancel = { label: 'Cancel', onClick: () => {} }
+
+  it('stays as long as it is told to, and says so when its time runs out', () => {
+    const onClose = vi.fn()
+    show('Waiting for the clip', 'info', cancel, { durationMs: 86_400_000, onClose })
+    vi.advanceTimersByTime(86_399_999)
+    expect(messages()).toEqual(['Waiting for the clip'])
+    expect(onClose).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(messages()).toEqual([])
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when he clicks it away, and not when the app takes it down or replaces it', () => {
+    const onClose = vi.fn()
+    const opts = { durationMs: 86_400_000, replaceKey: 'waiting', onClose }
+    show('Waiting for 2 clips', 'info', cancel, opts)
+    show('Waiting for the clip', 'info', cancel, opts)
+    expect(messages()).toEqual(['Waiting for the clip'])
+    show('Something else')
+    useToasts.getState().dismissKey('waiting')
+    expect(messages()).toEqual(['Something else'])
+    expect(onClose).not.toHaveBeenCalled()
+    show('Waiting for the clip', 'info', cancel, opts)
+    useToasts.getState().close(useToasts.getState().toasts.at(-1)!.id)
+    expect(messages()).toEqual(['Something else'])
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('is not pushed out of a full stack', () => {
+    show('Waiting for the clip', 'info', cancel, { durationMs: 86_400_000, onClose: () => {} })
+    for (const n of [1, 2, 3, 4, 5]) show(`Clip ${n} deleted`, 'info', { label: 'Undo', onClick: () => {} })
+    expect(messages()).toEqual(['Waiting for the clip', 'Clip 2 deleted', 'Clip 3 deleted', 'Clip 4 deleted', 'Clip 5 deleted'])
+  })
+})

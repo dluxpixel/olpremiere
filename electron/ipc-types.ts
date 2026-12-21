@@ -224,13 +224,27 @@ export interface ReelPlanClipFile {
  * What importing a reel plan answers. `plan` means the plan is sound AND every clip it
  * names is on disk. `refused` carries every problem (a missing clip is named by its
  * path) and nothing was approved. `cancelled` is the file dialog dismissed.
+ *
+ * `name` is what the reel is called: the project and the toasts wear it. `otherPlans` is
+ * how many more plans the same drop held, none of them used.
  */
 export type ReelPlanImportResult =
-  | { status: 'plan'; plan: ReelPlan; fileName: string; files: ReelPlanClipFile[]; overlays: ReelPlanClipFile[] }
-  | { status: 'refused'; problems: string[] }
+  | {
+      status: 'plan'
+      plan: ReelPlan
+      fileName: string
+      name: string
+      files: ReelPlanClipFile[]
+      overlays: ReelPlanClipFile[]
+      /** The names of dropped videos the plan had no place for. Left out when there are none. */
+      unused?: string[]
+      otherPlans?: number
+    }
+  /** `waiting` when a file was the problem, not the plan, and the dropped plan still waits for its clip. */
+  | { status: 'refused'; problems: string[]; waiting?: true; otherPlans?: number }
   | { status: 'cancelled' }
   /** A dropped plan that needs `clips` more videos: the next drop of videos fills it. */
-  | { status: 'waiting'; fileName: string; clips: number }
+  | { status: 'waiting'; fileName: string; name: string; clips: number; otherPlans?: number }
 
 export interface OlApi {
   /** Always true when running inside the desktop shell (the renderer's isElectron gate). */
@@ -465,7 +479,11 @@ export interface OlApi {
    * themselves; a File the page made up has none, so the page still cannot name a file.
    */
   reelPlanImportDrop(files: File[]): Promise<ReelPlanImportResult>
-  /** Videos (or a folder of them) dropped while a dropped plan waits for its clip. */
+  /**
+   * Videos (or a folder of them) dropped while a dropped plan waits for its clip. The
+   * plan goes on waiting in main until reelPlanCancelWait, which the page also calls once
+   * the reel is built: a reel that could not be built can be filled again.
+   */
   reelPlanFillDrop(files: File[]): Promise<ReelPlanImportResult>
   /** Let a waiting plan go. */
   reelPlanCancelWait(): Promise<void>

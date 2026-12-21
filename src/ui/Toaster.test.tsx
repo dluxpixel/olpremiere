@@ -59,6 +59,23 @@ describe('the Toaster', () => {
     expect(screen.getByTestId('toast-stack').className).toMatch(/\bbottom-4\b/)
   })
 
+  it('a click on the message closes the toast and says so; its button only does its own thing', () => {
+    render(<Toaster />)
+    const onClose = vi.fn()
+    const onClick = vi.fn()
+    const put = () => act(() => useToasts.getState().show('Waiting', 'info', { label: 'Cancel', onClick }, { onClose }))
+    put()
+    fireEvent.click(screen.getByText('Waiting'))
+    expect(screen.queryByTestId('toast')).toBeNull()
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onClick).not.toHaveBeenCalled()
+    put()
+    fireEvent.click(screen.getByTestId('toast-action'))
+    expect(screen.queryByTestId('toast')).toBeNull()
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps a long message to a readable width', () => {
     render(<Toaster />)
     act(() => useToasts.getState().show('Could not write: ' + 'clip.mp4, '.repeat(40), 'danger'))

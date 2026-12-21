@@ -12,9 +12,7 @@ import { CAPTION_TRACK_NAME } from './captionActions'
 // captionActions pulls in the store, which toasts; the mapper never does.
 vi.mock('./toasts', () => ({ useToasts: { getState: () => ({ show: () => {} }) } }))
 
-const { applyReelPlan, newReelPlanProject, reelPlanProjectName, reelPlanRefusalMessage, reelTitleLook } = await import(
-  './reelPlanProject'
-)
+const { applyReelPlan, newReelPlanProject, reelPlanRefusalMessage, reelTitleLook } = await import('./reelPlanProject')
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const loadPlan = (): ReelPlan => JSON.parse(readFileSync(path.join(here, '..', '..', 'electron', 'fixtures', 'reel-plan.json'), 'utf8'))
@@ -56,11 +54,6 @@ describe('the empty project', () => {
     expect([seq.width, seq.height]).toEqual([1080, 1920])
     expect(seq.fps).toBe(24)
     expect(p.settings).toMatchObject({ width: 1080, height: 1920, fps: 24 })
-  })
-
-  it('is named after the plan file', () => {
-    expect(reelPlanProjectName('squat-day.json')).toBe('squat-day')
-    expect(reelPlanProjectName('.JSON')).toBe('Reel plan')
   })
 })
 
@@ -579,6 +572,45 @@ describe('the gym reel: a clip he picked, and full frame cards', () => {
       expect(f[3][1]).toBe(1192)
       expect(f[4]).toEqual([1200, 1498])
       expect(warnings).toEqual([expect.stringMatching(/^Shot 4 ends 8 frames early/)])
+    })
+
+    it('ends the reel where the picture ends when the last shot runs a hair short', () => {
+      // Three 10 s plays of a file the editor reads as 9.94 s, and a card to the end.
+      const plan: ReelPlan = {
+        ...loadPlan(),
+        duration: 30,
+        clips: [{ id: 'clip', path: 'D:/reels/x/IMG_1.MOV' }],
+        timeline: [0, 10, 20].map((at) => ({ clip: 'clip', src_in: 0, src_out: 10, at })),
+        titles: [{ text: 'last words', at: 28, dur: 2, style: 'hook', box: [100, 300, 800, 300] }],
+        captions: [{ word: 'done', at: 29, dur: 1 }],
+        overlays: [{ path: 'D:/c/card1.png', at: 0, dur: 30 }],
+      }
+      const project = newReelPlanProject(plan, 'x')
+      const { seq, warnings } = applyReelPlan(activeSequence(project), plan, { clip: asset('real', { durationS: 9.94 }) }, {
+        overlays: [card(0)],
+      })
+      expect(frames(seq).at(-1)).toEqual([596, 894])
+      // No black frames under the card, a title or a caption: nothing outlasts the picture.
+      expect(Math.round(seq.durationS * 30)).toBe(894)
+      for (const t of seq.tracks) for (const c of t.clips) expect(Math.round(clipEndS(c) * 30)).toBeLessThanOrEqual(894)
+      expect(warnings).toEqual([])
+    })
+
+    it('keeps the plan length when the shots stop before the end of the reel on purpose', () => {
+      const plan: ReelPlan = {
+        ...loadPlan(),
+        duration: 20,
+        clips: [{ id: 'clip', path: 'D:/reels/x/IMG_1.MOV' }],
+        timeline: [{ clip: 'clip', src_in: 0, src_out: 10, at: 0 }],
+        titles: [],
+        captions: [],
+        overlays: [{ path: 'D:/c/card1.png', at: 0, dur: 20 }],
+      }
+      const project = newReelPlanProject(plan, 'x')
+      const { seq } = applyReelPlan(activeSequence(project), plan, { clip: asset('real', { durationS: 9.94 }) }, {
+        overlays: [card(0)],
+      })
+      expect(Math.round(seq.durationS * 30)).toBe(600)
     })
   })
 

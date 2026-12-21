@@ -10,18 +10,14 @@
 
 import type { OlApi, ReelPlanClipFile, ReelPlanImportResult } from '../../electron/ipc-types'
 import type { ReelPlan } from '../../electron/reelPlan'
+import { plural } from '../engine/plural'
 import { nextFreeName } from '../engine/uniqueName'
 import type { MediaAsset } from '../engine/types'
 import { flushOutgoing, guardRoom, switchTo } from './editTabs'
 import { importFiles, useImportProgress } from './mediaActions'
 import { listProjects } from './persistence'
 import { discardProject } from './projectActions'
-import {
-  applyReelPlanToProject,
-  newReelPlanProject,
-  reelPlanProjectName,
-  reelPlanRefusalMessage,
-} from './reelPlanProject'
+import { applyReelPlanToProject, newReelPlanProject, reelPlanRefusalMessage } from './reelPlanProject'
 import { useStore } from './store'
 import { useToasts } from './toasts'
 
@@ -72,8 +68,22 @@ function failedMessage(why: string, gone: 'gone' | 'open' | 'left'): string {
   return `${why}. A half built project may remain in Projects`
 }
 
-/** The file name of a dropped plan that waits for its clip, or null. Main holds the plan itself. */
-let waitingFor: string | null = null
+/** A dropped plan that waits for its clip: its name, and how many videos it still needs. */
+interface WaitingPlan {
+  name: string
+  clips: number
+}
+/** The plan that waits, or null. Main holds the plan itself; this mirrors it. */
+let waitingFor: WaitingPlan | null = null
+
+/** The one toast that says a plan waits, so a new one takes the old one's place. */
+const WAITING_KEY = 'reel-plan-waiting'
+/** A day: long enough to go and film the clip. When it runs out the wait ends with it. */
+const WAITING_MS = 24 * 60 * 60 * 1000
+/** How long a toast that names files he still has to do something about stays up. */
+const LONG_MS = 12_000
+/** How many unused videos are named before the rest are counted. */
+const UNUSED_SHOWN = 3
 
 /** Whether a dropped plan is waiting for its clip: the next drop of videos fills it. */
 export function reelPlanIsWaiting(): boolean {
@@ -85,9 +95,15 @@ export function resetReelPlanWaitingForTests(): void {
   waitingFor = null
 }
 
-/** He let the waiting plan go. */
-export function cancelReelPlanWaiting(): void {
+/** Nothing waits any more on the page: the plan is forgotten and its toast goes. */
+function forgetWaiting(): void {
   waitingFor = null
+  useToasts.getState().dismissKey(WAITING_KEY)
+}
+
+/** The waiting plan is let go, here and in main: he cancelled it, or its reel is built. */
+export function cancelReelPlanWaiting(): void {
+  forgetWaiting()
   void window.api?.reelPlanCancelWait()
 }
 
@@ -96,7 +112,7 @@ export function cancelReelPlanWaiting(): void {
  * a toast either way; resolves when it is done.
  */
 export function importReelPlan(): Promise<void> {
-  return runImport((api) => api.reelPlanImport())
+  return runImport('button', (api) => api.reelPlanImport())
 }
 
 /**
@@ -105,25 +121,36 @@ export function importReelPlan(): Promise<void> {
  * the plan waits and says so, and the next videos he drops fill it.
  */
 export function importReelPlanDropped(files: File[]): Promise<void> {
-  return runImport((api) => api.reelPlanImportDrop(files))
+  return runImport('drop', (api) => api.reelPlanImportDrop(files))
 }
 
 /** Videos dropped while a dropped plan waits for its clip. */
 export function fillReelPlanDropped(files: File[]): Promise<void> {
-  return runImport((api) => api.reelPlanFillDrop(files))
+  return runImport('fill', (api) => api.reelPlanFillDrop(files))
 }
 
-/** The toast while a dropped plan waits for its clip, with a way to let it go. */
-function sayWaiting(fileName: string, clips: number): void {
-  const name = reelPlanProjectName(fileName)
+/**
+ * The toast while a dropped plan waits for its clip, with a way to let it go.
+ *
+ * ⛔ IT STAYS UP AS LONG AS THE PLAN WAITS. It used to go after 7 seconds while the plan
+ * went on waiting, and a video dropped an hour later for another edit went into the
+ * forgotten reel. Closing it without Cancel ends the wait too, for the same reason.
+ */
+function sayWaiting({ name, clips }: WaitingPlan): void {
   const what = clips === 1 ? 'the clip' : `${clips} clips`
-  useToasts.getState().show(`“${name}” is ready. Drag ${what} for it onto the window`, 'info', {
-    label: 'Cancel',
-    onClick: cancelReelPlanWaiting,
-  })
+  useToasts.getState().show(
+    `“${name}” is ready. Drag ${what} for it onto the window`,
+    'info',
+    { label: 'Cancel', onClick: cancelReelPlanWaiting },
+    { durationMs: WAITING_MS, replaceKey: WAITING_KEY, onClose: cancelReelPlanWaiting },
+  )
 }
 
-async function runImport(ask: (api: OlApi) => Promise<ReelPlanImportResult>): Promise<void> {
+/** `from` is how it was asked for: the menu button, a dropped plan, or videos for a waiting plan. */
+async function runImport(
+  from: 'button' | 'drop' | 'fill',
+  ask: (api: OlApi) => Promise<ReelPlanImportResult>,
+): Promise<void> {
   const show = useToasts.getState().show
   const api = window.api
   if (!api) {
@@ -131,26 +158,40 @@ async function runImport(ask: (api: OlApi) => Promise<ReelPlanImportResult>): Pr
     return
   }
   // A second click while the first is still reading clips would open a second project.
-  if (running) return
+  // Files he dropped are never let go in silence, though.
+  if (running) {
+    if (from !== 'button') show('Another reel is still being built. Drop this one again when it is done', 'info')
+    return
+  }
   if (!guardRoom()) return
   running = true
   let createdId: string | null = null
   let previousId = ''
   try {
+    // Main lets a waiting plan go when another import starts, so this mirrors it.
+    if (from !== 'fill') forgetWaiting()
     const answer = await ask(api)
-    // Main lets a waiting plan go on every answer but "waiting", so this mirrors it.
-    waitingFor = answer.status === 'waiting' ? answer.fileName : null
+    if (answer.status === 'cancelled') return
+    if (answer.otherPlans) sayOtherPlans(answer.otherPlans)
     if (answer.status === 'waiting') {
-      sayWaiting(answer.fileName, answer.clips)
+      // The maker's own preview, or a clip it already has: say so, or the drop looks ignored.
+      if (from === 'fill' && waitingFor?.clips === answer.clips) {
+        show(`That drop held no new clip for “${answer.name}”, so it still waits`, 'info')
+      }
+      // Its toast goes up at the end, below.
+      waitingFor = { name: answer.name, clips: answer.clips }
       return
     }
-    if (answer.status === 'cancelled') return
     if (answer.status === 'refused') {
+      if (!answer.waiting) forgetWaiting()
       console.error('OL Premiere: the reel plan was refused', answer.problems)
       show(reelPlanRefusalMessage(answer.problems), 'danger')
       return
     }
-    const { plan, files: clipList, overlays: overlayList = [], fileName } = answer
+    const { plan, files: clipList, overlays: overlayList = [], name, unused = [] } = answer
+    // It has its clip, so nothing is asked of him while the reel is built. The plan itself
+    // is kept until it is: whatever stops the build puts the toast back up, below.
+    useToasts.getState().dismissKey(WAITING_KEY)
     // The clips first, then the overlay cards: one read, one import, the ids in this order.
     const files = [...clipList, ...overlayList]
 
@@ -163,7 +204,7 @@ async function runImport(ask: (api: OlApi) => Promise<ReelPlanImportResult>): Pr
       // Unknown names only cost the plain name, never the import.
     }
     taken.add(useStore.getState().project.name)
-    const project = newReelPlanProject(plan, nextFreeName(reelPlanProjectName(fileName), taken))
+    const project = newReelPlanProject(plan, nextFreeName(name, taken))
     previousId = useStore.getState().project.id
     if ((await switchTo(project)) !== 'ok') return
     createdId = project.id
@@ -205,29 +246,54 @@ async function runImport(ask: (api: OlApi) => Promise<ReelPlanImportResult>): Pr
       warnings.push(...built.warnings)
       return built.project
     })
+    // The reel is built, so its plan waits for nothing more. Not a moment before: a plan
+    // forgotten when the clip was dropped was lost when the open edit could not be left.
+    if (waitingFor !== null) cancelReelPlanWaiting()
     // Written the app's normal way (the database and the project file), now.
     if (!(await flushOutgoing(true))) return
     createdId = null
-    describeResult(plan, project.name, warnings)
+    describeResult(plan, project.name, warnings, unused)
   } catch (err) {
     console.error('OL Premiere: the reel plan could not be imported', err)
     const gone = createdId === null ? 'gone' : await discardHalfBuilt(createdId, previousId)
     show(failedMessage('The reel plan could not be imported', gone), 'danger')
   } finally {
     running = false
+    // Still waiting, however it got here: a new plan, too few videos, or a reel that
+    // could not be built.
+    if (waitingFor !== null) sayWaiting(waitingFor)
   }
 }
 
-function describeResult(plan: ReelPlan, name: string, warnings: string[]): void {
+/** A drop held more than one reel plan: only the first is used, and he is told. */
+function sayOtherPlans(n: number): void {
+  const rest = n === 1 ? 'The other one was not, so drop it on its own' : `The other ${n} were not, so drop them one at a time`
+  useToasts.getState().show(`Only the first reel in that drop was read. ${rest}`, 'info', undefined, { durationMs: LONG_MS })
+}
+
+/** The dropped videos the plan had no place for, in words. Empty when there are none. */
+function unusedWords(unused: readonly string[]): string {
+  if (unused.length === 0) return ''
+  const more = unused.length - UNUSED_SHOWN
+  const names = unused.slice(0, UNUSED_SHOWN).join(', ') + (more > 0 ? ` and ${more} more` : '')
+  return `${plural(unused.length, 'other video')} ${unused.length === 1 ? 'was' : 'were'} not used: ${names}`
+}
+
+function describeResult(plan: ReelPlan, name: string, warnings: string[], unused: readonly string[]): void {
   const show = useToasts.getState().show
   for (const w of warnings) console.warn('OL Premiere: reel plan:', w)
   const shots = plan.timeline.length
   const cards = plan.overlays?.length ?? 0
   const cardWords = cards > 0 ? ` and ${cards} ${cards === 1 ? 'card' : 'cards'}` : ''
-  show(
+  const built =
     warnings.length > 0
       ? `Built “${name}” from the reel plan. ${warnings[0]}${warnings.length > 1 ? ` And ${warnings.length - 1} more.` : ''}`
-      : `Built “${name}” from the reel plan: ${shots} ${shots === 1 ? 'shot' : 'shots'}${cardWords}`,
+      : `Built “${name}” from the reel plan: ${shots} ${shots === 1 ? 'shot' : 'shots'}${cardWords}`
+  const left = unusedWords(unused)
+  show(
+    left === '' ? built : `${built}${built.endsWith('.') ? '' : '.'} ${left}`,
     warnings.length > 0 ? 'info' : 'success',
+    undefined,
+    left === '' ? undefined : { durationMs: LONG_MS },
   )
 }

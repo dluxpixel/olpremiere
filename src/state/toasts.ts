@@ -13,6 +13,8 @@ export interface Toast {
   action?: ToastAction
   /** See ToastOptions.replaceKey. */
   replaceKey?: string
+  /** See ToastOptions.onClose. */
+  onClose?: () => void
 }
 
 /** Optional display tuning for a toast. */
@@ -25,12 +27,23 @@ export interface ToastOptions {
    * fill the stack with five of them.
    */
   replaceKey?: string
+  /**
+   * Runs when the toast goes without its button: he clicked it away, or its time ran
+   * out. For a toast that is the only sign of something still going on (a reel plan
+   * that waits for its clip), so the thing never goes on unseen. Not run when the app
+   * takes the toast down itself (dismiss, dismissKey, a replacement).
+   */
+  onClose?: () => void
 }
 
 interface ToastState {
   toasts: Toast[]
   show: (message: string, kind?: Toast['kind'], action?: ToastAction, opts?: ToastOptions) => void
   dismiss: (id: number) => void
+  /** Take down the toast shown under this replaceKey, if it is up. */
+  dismissKey: (key: string) => void
+  /** He clicked the toast away, or its time ran out: it goes, and its onClose runs. */
+  close: (id: number) => void
   /** The pointer is on the toast: its clock stops, so it cannot vanish as he reaches for it. */
   hold: (id: number) => void
   /** The pointer left: the clock runs again with the time that was left. */
@@ -64,7 +77,7 @@ function runClock(id: number, ms: number): void {
     clocks.set(id, { timer: null, dueAt: 0, left: ms })
     return
   }
-  const timer = setTimeout(() => useToasts.getState().dismiss(id), ms)
+  const timer = setTimeout(() => useToasts.getState().close(id), ms)
   clocks.set(id, { timer, dueAt: Date.now() + ms, left: ms })
 }
 
@@ -83,20 +96,38 @@ export const useToasts = create<ToastState>((set, get) => ({
     const id = nextId++
     set((s) => {
       // Cap the stack: a bad folder import (one toast per file) must never
-      // wall the screen. Drop the oldest actionless toast past 5.
+      // wall the screen. Drop the oldest actionless toast past 5, and one that
+      // stands for something still going on only when there is nothing else.
       const key = opts?.replaceKey
       let toasts = key ? s.toasts.filter((t) => t.replaceKey !== key) : s.toasts
       if (toasts.length >= 5) {
-        const drop = toasts.find((t) => !t.action)
+        const drop = toasts.find((t) => !t.action) ?? toasts.find((t) => !t.onClose)
         toasts = drop ? toasts.filter((t) => t !== drop) : toasts.slice(1)
       }
-      return { toasts: [...toasts, { id, message, kind, ...(action ? { action } : {}), ...(key ? { replaceKey: key } : {}) }] }
+      const onClose = opts?.onClose
+      const toast: Toast = {
+        id,
+        message,
+        kind,
+        ...(action ? { action } : {}),
+        ...(key ? { replaceKey: key } : {}),
+        ...(onClose ? { onClose } : {}),
+      }
+      return { toasts: [...toasts, toast] }
     })
     runClock(id, ms)
   },
   dismiss(id) {
     stopClock(id)
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
+  },
+  dismissKey(key) {
+    for (const t of get().toasts) if (t.replaceKey === key) get().dismiss(t.id)
+  },
+  close(id) {
+    const toast = get().toasts.find((t) => t.id === id)
+    get().dismiss(id)
+    toast?.onClose?.()
   },
   hold(id) {
     const c = clocks.get(id)

@@ -25,7 +25,7 @@ import { useCollab } from '../collab/collabControl'
 import { deleteAsset, importFiles, insertAssetAtPlayhead, removeUnusedAssets, unusedAssetCount, useImportProgress } from '../state/mediaActions'
 import { showPhoneTab } from './PhoneShell'
 import { importProjectFromFile, routeDroppedFiles } from '../state/projectFile'
-import { reelPlanDrop } from '../state/reelPlanDrop'
+import { isReelPlanName, reelPlanDrop } from '../state/reelPlanDrop'
 import { fillReelPlanDropped, importReelPlanDropped, reelPlanIsWaiting } from '../state/reelPlanImport'
 import { matchFilesToMissing, missingMedia, relink, relinkSummary, type MissingAsset } from '../state/relinkMedia'
 import { healProjectMedia, useMediaHeal } from '../state/mediaMirror'
@@ -157,11 +157,15 @@ function useOsFileDrop(): boolean {
         if (files.length === 0) return
         // A reel plan (a .json, or a reel folder holding one) builds the reel, its
         // videos filling the plan's clip; videos dropped while a plan waits for its
-        // clip fill it (reelPlanDrop.ts). Main sorts out which file is which.
-        const reel = reelPlanDrop(files, reelPlanIsWaiting())
+        // clip fill it (reelPlanDrop.ts). A plan deeper down does not count: a footage
+        // folder that happens to hold a reel somewhere is still footage.
+        const top =
+          dropped.entries.length > 0 && files.some((f) => isReelPlanName(f.name)) ? await filesOf(dropped.entries, 1) : files
+        const reel = reelPlanDrop(files, reelPlanIsWaiting(), top)
         if (reel !== null) {
-          const all = [...topLevel, ...files]
-          void (reel.kind === 'plan' ? importReelPlanDropped(all) : fillReelPlanDropped(all))
+          // Only what he dropped itself: main opens the folders, and a walked file would
+          // reach it looking like one he dropped by hand.
+          void (reel.kind === 'plan' ? importReelPlanDropped(topLevel) : fillReelPlanDropped(topLevel))
           return
         }
         // A project file dropped on the window OPENS the project. It used to be

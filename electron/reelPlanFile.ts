@@ -78,24 +78,32 @@ const isAsk = (p: string): boolean => p.trim().toLowerCase() === REEL_PLAN_ASK
  */
 type ClipSource = { kind: 'dialog'; win: BrowserWindow | null } | { kind: 'dropped'; paths: readonly string[] }
 
-/** A dropped plan still needs this many videos: it waits for the next drop. */
+/** A dropped plan still needs `waiting` more videos: it waits for the next drop, and keeps `got`. */
 interface Waiting {
   waiting: number
+  got: string[]
 }
+
+/** One file however its path is written: full, and in one case, as Windows sees it. */
+const pathKey = (p: string): string => path.resolve(p).toLowerCase()
+const folderKey = (p: string): string => path.dirname(pathKey(p))
 
 /**
  * Every "ask" clip of a checked plan, filled from `source`, as a copy of the plan with
  * the paths in place. CANCELLED when he dismissed a dialog; Waiting when the drop
- * did not bring enough videos.
+ * did not bring enough videos. `unused` is the dropped videos left over. A video the
+ * plan already names by its path is spoken for: it never fills an "ask" clip.
  */
 async function askForClips(
   plan: ReelPlan,
   source: ClipSource,
-): Promise<{ plan: ReelPlan; chosen: Set<string> } | typeof CANCELLED | Waiting> {
+): Promise<{ plan: ReelPlan; chosen: Set<string>; unused: string[] } | typeof CANCELLED | Waiting> {
   const asked = plan.clips.filter((c) => isAsk(c.path)).length
   const chosen = new Set<string>()
-  if (asked === 0) return { plan, chosen }
-  if (source.kind === 'dropped' && source.paths.length < asked) return { waiting: asked - source.paths.length }
+  const named = new Set(plan.clips.filter((c) => !isAsk(c.path)).map((c) => pathKey(c.path)))
+  const free = source.kind === 'dropped' ? source.paths.filter((p) => !named.has(pathKey(p))) : []
+  if (asked === 0) return { plan, chosen, unused: free }
+  if (source.kind === 'dropped' && free.length < asked) return { waiting: asked - free.length, got: free }
   const clips: ReelPlan['clips'] = []
   let next = 0
   for (const c of plan.clips) {
@@ -103,12 +111,12 @@ async function askForClips(
       clips.push(c)
       continue
     }
-    const picked = source.kind === 'dialog' ? await clipPathFromDialog(source.win, c.id, asked) : source.paths[next++]
+    const picked = source.kind === 'dialog' ? await clipPathFromDialog(source.win, c.id, asked) : free[next++]
     if (picked === null) return CANCELLED
     chosen.add(c.id)
     clips.push({ ...c, path: picked })
   }
-  return { plan: { ...plan, clips }, chosen }
+  return { plan: { ...plan, clips }, chosen, unused: free.slice(asked) }
 }
 
 /** Name order as Explorer shows it: clip2 before clip10. */
@@ -117,6 +125,23 @@ const byName = (a: string, b: string): number =>
 const isVideoPath = (p: string): boolean => CLIP_TYPES[path.extname(p).toLowerCase()] !== undefined
 /** What a reel folder names its plan, as the gym reel maker writes it. */
 const PLAN_NAME = 'reel-plan.json'
+/**
+ * The videos the gym reel maker writes beside its plan: reel.* and preview.*. They are
+ * pictures of the reel, never the clip for it (the maker skips the same two names).
+ */
+const isMakerVideo = (p: string): boolean => /^(reel|preview)$/i.test(path.basename(p, path.extname(p)))
+
+/** What a reel is called: the maker's own name for it, else the folder of its reel-plan.json, else the file. */
+function planName(plan: ReelPlan, planPath: string): string {
+  // The check lets a plan leave source out.
+  const reel = plan.source?.reel
+  const own = typeof reel === 'string' ? reel.replace(/\s+/g, ' ').trim().slice(0, 80).trim() : ''
+  if (own !== '') return own
+  // A plan at the top of a drive has no folder to be called by.
+  const folder = path.basename(path.dirname(path.resolve(planPath)))
+  if (path.basename(planPath).toLowerCase() === PLAN_NAME && folder !== '') return folder
+  return path.basename(planPath).replace(/\.json$/i, '').trim() || 'Reel plan'
+}
 
 /** The files of a folder and of the folders in it, one level down: what a reel folder holds. */
 async function filesIn(dir: string): Promise<string[]> {
@@ -142,13 +167,20 @@ async function filesIn(dir: string): Promise<string[]> {
  * Sort what he dropped: the plans (a file named reel-plan.json, dropped or at the top
  * of a dropped reel folder; any other .json is not a reel plan) and the videos (dropped ones, and the ones in a dropped reel folder) in
  * name order. Only paths on a drive are looked at; anything else is left out unseen.
+ *
+ * ⛔ THE MAKER'S OWN VIDEO IS NEVER HIS CLIP. Every reel folder holds the maker's
+ * preview.mp4, which filled the "ask" clip, so the reel was built from its own preview.
+ * It is left out at the end, so it goes however its path arrived: from the folder,
+ * dropped by itself, or dropped later on a plan that waits (`waitingPlanPath`).
  */
-async function sortDrop(paths: unknown): Promise<{ plans: string[]; videos: string[] }> {
+async function sortDrop(paths: unknown, waitingPlanPath?: string): Promise<{ plans: string[]; videos: string[] }> {
   const plans: string[] = []
   const videos: string[] = []
+  // Plans one folder down are never used, but the maker's preview sits beside them too.
+  const nested: string[] = []
   const seen = new Set<string>()
   const add = (list: string[], p: string): void => {
-    const key = path.resolve(p).toLowerCase()
+    const key = pathKey(p)
     if (seen.has(key)) return
     seen.add(key)
     list.push(p)
@@ -166,6 +198,7 @@ async function sortDrop(paths: unknown): Promise<{ plans: string[]; videos: stri
       const inside = await filesIn(p)
       const plan = inside.find((f) => path.dirname(f) === path.resolve(p) && path.basename(f).toLowerCase() === PLAN_NAME)
       if (plan) add(plans, plan)
+      nested.push(...inside.filter((f) => path.basename(f).toLowerCase() === PLAN_NAME))
       for (const f of inside.filter(isVideoPath)) add(videos, f)
     } else if (path.basename(p).toLowerCase() === PLAN_NAME) {
       add(plans, p)
@@ -173,12 +206,39 @@ async function sortDrop(paths: unknown): Promise<{ plans: string[]; videos: stri
       add(videos, p)
     }
   }
-  return { plans, videos: videos.sort(byName) }
+  const reelFolders = new Set([...plans, ...nested, ...(waitingPlanPath === undefined ? [] : [waitingPlanPath])].map(folderKey))
+  const his = videos.filter((v) => !(isMakerVideo(v) && reelFolders.has(folderKey(v))))
+  return { plans, videos: his.sort(byName) }
+}
+
+/**
+ * The videos for the first plan of a drop that held several: the ones in its own folder,
+ * then the ones that are in no plan's folder. Another reel's clip is never used.
+ */
+function videosOfFirst(plans: readonly string[], videos: readonly string[]): string[] {
+  const folders = plans.map(folderKey)
+  const own: string[] = []
+  const loose: string[] = []
+  for (const v of videos) {
+    const at = folderKey(v) + path.sep
+    // The nearest reel folder around it, when one reel folder sits inside another.
+    const around = folders
+      .filter((f) => at.startsWith(f.endsWith(path.sep) ? f : f + path.sep))
+      .sort((a, b) => b.length - a.length)[0]
+    if (around === undefined) loose.push(v)
+    else if (around === folders[0]) own.push(v)
+  }
+  return [...own, ...loose]
 }
 
 /**
  * The plan a drop brought that is still waiting for its clips, by its path, with the
  * videos earlier drops already gave it (in the order they came).
+ *
+ * ⛔ A FILL THAT PASSES DOES NOT END THE WAIT. The page can still fail to build the reel
+ * (captions running in the open edit, a clip that will not import), and a plan let go
+ * here sent the next drop of the clip into the open edit instead. The page ends the
+ * wait itself, with cancelReelPlanWaiting, once the reel is built.
  */
 let waitingPlan: { planPath: string; got: string[] } | null = null
 
@@ -247,34 +307,45 @@ export async function importReelPlanFromPath(planPath: string): Promise<ReelPlan
  * above holds: main reads only a file HE picked, by dialog or by drag.
  *
  * The videos fill the plan's "ask" clips in name order. A plan that needs more than
- * the drop brought waits: the next drop of videos fills it (fillReelPlanDropped).
+ * the drop brought waits: the next drop of videos fills it (fillReelPlanDropped). A drop
+ * of several plans uses the first, and says how many it left.
  */
 export async function importReelPlanDropped(paths: unknown): Promise<ReelPlanImportResult> {
   approved = new Map()
   waitingPlan = null
   const { plans, videos } = await sortDrop(paths)
   if (plans.length === 0) return { status: 'refused', problems: ['That drop held no reel plan.'] }
-  return checkPlanFile(plans[0], { kind: 'dropped', paths: videos })
+  if (plans.length === 1) return checkPlanFile(plans[0], { kind: 'dropped', paths: videos })
+  const answer = await checkPlanFile(plans[0], { kind: 'dropped', paths: videosOfFirst(plans, videos) })
+  return answer.status === 'cancelled' ? answer : { ...answer, otherPlans: plans.length - 1 }
 }
 
-/** Videos dropped while a dropped plan waits for its clip: the plan is checked again with them. */
+/**
+ * Videos dropped while a dropped plan waits for its clip: the plan is checked again with
+ * them. A video an earlier drop already gave it does not count twice.
+ */
 export async function fillReelPlanDropped(paths: unknown): Promise<ReelPlanImportResult> {
   const waiting = waitingPlan
   if (waiting === null) return { status: 'refused', problems: ['No reel plan is waiting for a clip.'] }
   approved = new Map()
-  waitingPlan = null
-  const { videos } = await sortDrop(paths)
-  return checkPlanFile(waiting.planPath, { kind: 'dropped', paths: [...waiting.got, ...videos] })
+  const { videos } = await sortDrop(paths, waiting.planPath)
+  const have = new Set(waiting.got.map(pathKey))
+  return checkPlanFile(waiting.planPath, {
+    kind: 'dropped',
+    paths: [...waiting.got, ...videos.filter((v) => !have.has(pathKey(v)))],
+  })
 }
 
-/** He let the waiting plan go. */
+/** The waiting plan is let go: he cancelled it, or its reel is built. */
 export function cancelReelPlanWaiting(): void {
   waitingPlan = null
 }
 
 async function checkPlanFile(planPath: string, source: ClipSource): Promise<ReelPlanImportResult> {
+  // A plan that cannot be read, or is not sound, waits for nothing.
   const refuse = (problems: string[]): ReelPlanImportResult => {
     approved = new Map()
+    waitingPlan = null
     return { status: 'refused', problems }
   }
 
@@ -293,6 +364,7 @@ async function checkPlanFile(planPath: string, source: ClipSource): Promise<Reel
 
   const checked = parseReelPlan(text)
   if (!checked.ok) return refuse(checked.problems)
+  const name = planName(checked.plan, planPath)
   // Only a sound plan asks him for anything.
   const withClips = await askForClips(checked.plan, source)
   if (withClips === CANCELLED) {
@@ -301,10 +373,10 @@ async function checkPlanFile(planPath: string, source: ClipSource): Promise<Reel
   }
   if ('waiting' in withClips) {
     approved = new Map()
-    waitingPlan = { planPath, got: source.kind === 'dropped' ? [...source.paths] : [] }
-    return { status: 'waiting', fileName: path.basename(planPath), clips: withClips.waiting }
+    waitingPlan = { planPath, got: withClips.got }
+    return { status: 'waiting', fileName: path.basename(planPath), name, clips: withClips.waiting }
   }
-  const { plan, chosen } = withClips
+  const { plan, chosen, unused } = withClips
 
   // Every clip must be a video file that is really there. All of them are checked, so
   // one pass names every missing file.
@@ -368,10 +440,21 @@ async function checkPlanFile(planPath: string, source: ClipSource): Promise<Reel
       problems.push(`${at}: the overlay is missing: ${o.path}`)
     }
   }
-  if (problems.length > 0) return refuse(problems)
+  if (problems.length > 0) {
+    // A plan these videos were to fill goes on waiting: a file is wrong, not the plan.
+    return waitingPlan === null ? refuse(problems) : { status: 'refused', problems, waiting: true }
+  }
 
   approved = found
-  return { status: 'plan', plan, fileName: path.basename(planPath), files, overlays }
+  return {
+    status: 'plan',
+    plan,
+    fileName: path.basename(planPath),
+    name,
+    files,
+    overlays,
+    ...(unused.length > 0 ? { unused: unused.map((p) => path.basename(p)) } : {}),
+  }
 }
 
 /**
