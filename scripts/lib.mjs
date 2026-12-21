@@ -403,37 +403,63 @@ const CLOCK_ASSERT = /^(?![ \t]*[`'"]).*(?:\bbenchRatio\(|\bperfRatio\b|\b(?:per
 // before the finish it stopped had settled. Fixed in proxy.ts and remux.ts (2026-10-19), so it
 // runs alone by the same rule as every other clock file.
 
+// 2026-12-18: THE FIRST HANDS-OFF AUTO RELEASE WENT RED THREE TIMES on electron/proxyTranscode.test.ts
+// and electron/sdrMaster.test.ts. They run the REAL bundled ffmpeg (vendor/ffmpeg/win-x64/ffmpeg.exe),
+// and under the four busy lanes at below-normal priority they blew their 60 s per-test timeouts.
+// Alone, proxyTranscode takes 13 s and passes. Same cure as the clock files, same rule: the budgets
+// are NOT loosened, the files run alone after the lanes. A file counts when a line that is not a
+// quoted string joins the vendor ffmpeg path, e.g. join(REPO, 'vendor', 'ffmpeg', ...), so a test
+// that only mentions the path in a string or a comment-only quoted line stays in the busy lane.
+// Read from the files, so a new real-ffmpeg test joins by being written.
+const REAL_FFMPEG = /^(?![ \t]*[`'"]).*['"]vendor['"],\s*['"]ffmpeg['"]/m
+
+/** The unit test files whose source matches `pattern`, repo relative with forward slashes, sorted. */
+function testFilesMatching(pattern, root) {
+  const found = []
+  const walk = (dir, nameRe) => {
+    for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules') walk(rel, nameRe)
+      } else if (nameRe.test(e.name) && pattern.test(readFileSync(join(root, rel), 'utf8'))) {
+        found.push(rel)
+      }
+    }
+  }
+  for (const [dir, nameRe] of Object.entries(TEST_DIRS)) if (existsSync(join(root, dir))) walk(dir, nameRe)
+  return found.sort()
+}
+
 /**
  * The unit test files that assert on the clock, as repo relative paths with forward slashes,
  * sorted. Read from the files themselves, so a new timing test joins the list by being written.
  */
 export function timedTestFiles(root = process.cwd()) {
-  const found = []
-  const walk = (dir, pattern) => {
-    for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
-      const rel = `${dir}/${e.name}`
-      if (e.isDirectory()) {
-        if (e.name !== 'node_modules') walk(rel, pattern)
-      } else if (pattern.test(e.name) && CLOCK_ASSERT.test(readFileSync(join(root, rel), 'utf8'))) {
-        found.push(rel)
-      }
-    }
-  }
-  for (const [dir, pattern] of Object.entries(TEST_DIRS)) if (existsSync(join(root, dir))) walk(dir, pattern)
-  return found.sort()
+  return testFilesMatching(CLOCK_ASSERT, root)
+}
+
+/** The unit test files that run the real bundled ffmpeg, same shape as timedTestFiles. */
+export function realFfmpegTestFiles(root = process.cwd()) {
+  return testFilesMatching(REAL_FFMPEG, root)
+}
+
+/** Every file that must run alone on a quiet box: clock files plus real ffmpeg files, sorted, deduped. */
+export function aloneTestFiles(root = process.cwd()) {
+  return [...new Set([...timedTestFiles(root), ...realFfmpegTestFiles(root)])].sort()
 }
 
 /**
- * The two vitest commands of the release gate: `main` is the whole suite but the clock files (it
- * is a lane, side by side with the typechecks, lint and the build), `alone` is just the clock
- * files (it runs after those lanes, on a quiet box), or null when there are none.
+ * The two vitest commands of the release gate: `main` is the whole suite but the alone files (clock
+ * and real ffmpeg; it is a lane, side by side with the typechecks, lint and the build), `alone` is
+ * just those files (it runs after those lanes, on a quiet box), or null when there are none. One
+ * file at a time: a real ffmpeg encode beside a clock test would make the box busy again.
  */
-export function unitTestPlan({ files = timedTestFiles() } = {}) {
+export function unitTestPlan({ files = aloneTestFiles() } = {}) {
   const limits = `--testTimeout=${GATE_TEST_TIMEOUT_MS} --hookTimeout=${GATE_TEST_TIMEOUT_MS}`
   const skip = files.map((f) => ` --exclude ${f}`).join('')
   return {
     main: `npx vitest run ${limits}${skip}`,
-    alone: files.length ? `npx vitest run ${limits} ${files.join(' ')}` : null,
+    alone: files.length ? `npx vitest run --no-file-parallelism ${limits} ${files.join(' ')}` : null,
   }
 }
 

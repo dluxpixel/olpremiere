@@ -235,7 +235,7 @@ const gate = async (tree) => {
   //   1. the renderer typecheck
   //   2. lint
   //   3. the unit tests (103 s alone, so this lane sets the time of the whole step), every
-  //      test file but the ones that assert on the clock (see unitTestPlan in lib.mjs)
+  //      test file but the ones that run alone in 1b (see unitTestPlan in lib.mjs)
   //   4. the electron typecheck, then the desktop build, then the self-contained check
   // Every lane is waited for, then the first failing step in lane order names the failure.
   // Each lane's output is written as one block when it ends (see runLanes in lib.mjs).
@@ -258,16 +258,17 @@ const gate = async (tree) => {
   await new Promise((resolve) => (shipLog ? shipLog.write('', resolve) : resolve()))
   if (!checked.ok) fail(checked.failed)
 
-  // 1b. THE UNIT TESTS THAT ASSERT ON THE CLOCK, ALONE (2026-10-12), now that the other lanes
-  // are done and the box is quiet. About 12 s. They guard real slowdowns, so their budgets are
+  // 1b. THE UNIT TESTS THAT ASSERT ON THE CLOCK OR RUN THE REAL FFMPEG, ALONE (2026-10-12, the
+  // ffmpeg ones since 2026-12-21), one file at a time, now that the other lanes
+  // are done and the box is quiet. They guard real slowdowns, so their budgets are
   // untouched; a busy box was the only thing that failed them.
   if (units.alone) {
     try {
-      await run(units.alone, 'unit tests that assert on the clock, alone')
+      await run(units.alone, 'unit tests that need a quiet PC, alone')
     } catch {
       // Same as the lanes: let the tail of its output reach the ship log before fail() exits.
       await new Promise((resolve) => (shipLog ? shipLog.write('', resolve) : resolve()))
-      fail('unit tests that assert on the clock, alone')
+      fail('unit tests that need a quiet PC, alone')
     }
   }
 

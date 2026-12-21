@@ -39,6 +39,8 @@ import {
   runLanes,
   runLoggedRetry,
   timedTestFiles,
+  realFfmpegTestFiles,
+  aloneTestFiles,
   treeHash,
   treeWith,
   unitTestPlan,
@@ -1327,6 +1329,14 @@ describe('the unit tests inside the parallel gate', () => {
       'export function benchRatio() {}',
       'const ms = performance.now() - t0',
     ])
+    // Real ffmpeg: a line that joins the vendor path is found; quoted-only lines are not.
+    put('electron/realffmpeg.test.ts', [
+      "const FFMPEG = join(REPO, 'vendor', 'ffmpeg', 'win-x64', 'ffmpeg.exe')",
+    ])
+    put('electron/mentions.test.ts', [
+      "  'join(REPO, vendor, ffmpeg)', // quoted line, ignored",
+      "  `join(REPO, 'vendor', 'ffmpeg')`,",
+    ])
     put('src/node_modules/dep/dep.test.ts', [
       'benchRatio(() => 1)',
     ])
@@ -1343,6 +1353,27 @@ describe('the unit tests inside the parallel gate', () => {
       'src/ratio.test.ts',
       'src/stopwatch.test.tsx',
     ])
+  })
+
+  it('finds the test files that join the vendor ffmpeg path, and not ones that only quote it', () => {
+    expect(realFfmpegTestFiles(fixtureRoot())).toEqual(['electron/realffmpeg.test.ts'])
+  })
+
+  it('the alone set is the clock files plus the real ffmpeg files, sorted, once each', () => {
+    const root = fixtureRoot()
+    const alone = aloneTestFiles(root)
+    expect(alone).toEqual([...new Set([...timedTestFiles(root), ...realFfmpegTestFiles(root)])].sort())
+    expect(alone).toContain('electron/realffmpeg.test.ts')
+    expect(alone).toContain('electron/wall.test.ts')
+    expect(alone).not.toContain('electron/mentions.test.ts')
+  })
+
+  it('runs this repo real ffmpeg tests alone (2026-12-18: three red auto releases, 13 s alone)', () => {
+    const alone = aloneTestFiles(fileURLToPath(new URL('..', import.meta.url)))
+    for (const f of ['electron/proxyTranscode.test.ts', 'electron/sdrMaster.test.ts']) {
+      expect(alone, f).toContain(f)
+    }
+    expect(alone).not.toContain('scripts/lib.test.mjs')
   })
 
   it('finds the clock tests this repo has today, and not the test that only writes one', () => {
@@ -1375,6 +1406,9 @@ describe('the unit tests inside the parallel gate', () => {
     expect(plan.main.match(/--exclude \S+/g)).toEqual(files.map((f) => `--exclude ${f}`))
     expect(plan.alone.split(' ').filter((w) => w.endsWith('.test.ts'))).toEqual(files)
     expect(plan.alone).not.toContain('--exclude')
+    // One file at a time, so an ffmpeg encode never runs beside a clock budget.
+    expect(plan.alone).toContain('--no-file-parallelism')
+    expect(plan.main).not.toContain('--no-file-parallelism')
   })
 
   it('has no alone step when no test asserts on a clock, and the lane then excludes nothing', () => {

@@ -49,9 +49,13 @@ if (process.argv.includes('--install')) {
 
 if (process.argv.includes('--from-hook')) {
   // Hand off to a hidden background copy and return, so the commit is not held up.
+  // Git points a hook at its own index and folder through GIT_ variables. The release (and
+  // the tests in its gate, which make repos of their own) must not inherit them.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|INDEX_FILE|WORK_TREE|PREFIX|EDITOR|EXEC_PATH|REFLOG_ACTION|AUTHOR_|COMMITTER_)/i.test(k)))
   const out = openSync(LOG, 'a')
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
     cwd: ROOT,
+    env,
     detached: true,
     windowsHide: true,
     stdio: ['ignore', out, out],
@@ -104,7 +108,7 @@ const settle = () => {
 for (let round = 1; round <= 3; round++) {
   settle()
   const tag = lastTag()
-  const subjects = git('log', '--format=%s', tag ? `${tag}..HEAD` : 'HEAD')
+  const subjects = git('log', '--reverse', '--format=%s', tag ? `${tag}..HEAD` : 'HEAD')
     .split('\n')
     .filter((s) => s && !/^Release v?\d/i.test(s))
   if (subjects.length === 0) {
