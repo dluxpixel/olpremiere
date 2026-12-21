@@ -86,7 +86,11 @@ const done = (code) => {
   process.exit(code)
 }
 
-process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(process.env.LOCALAPPDATA ?? '', 'ms-playwright')
+// Set, not defaulted: a chat's shell points this at an empty folder, and the browser checks
+// then stop with "Executable doesn't exist".
+process.env.PLAYWRIGHT_BROWSERS_PATH = join(process.env.LOCALAPPDATA ?? '', 'ms-playwright')
+// Nobody waits for this one, so its checks run one after another and leave his PC room.
+process.env.OLP_GATE_CALM = '1'
 
 const lastTag = () => {
   try {

@@ -1594,7 +1594,7 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
 
   it('runs the checks that need no browser as the lanes gateLanes builds, all at once', () => {
     expect(code).toMatch(/const units = unitTestPlan\(\)/)
-    expect(code).toMatch(/const lanes = gateLanes\(units\)/)
+    expect(code).toMatch(/const lanes = gateLanes\(units, \{ calm: process\.env\.OLP_GATE_CALM === '1' \}\)/)
     expect(code).toMatch(/await runLanes\(lanes, shipLog\)/)
     expect(code).toMatch(/if \(!checked\.ok\) fail\(checked\.failed\)/)
     // No lane is built by hand here, and no vitest run either.
@@ -1620,6 +1620,11 @@ describe('patch.mjs runs two gates (2026-10-12)', () => {
       [units.main],
       ['npx tsc -p tsconfig.electron.json --noEmit', 'npx electron-vite build', 'node scripts/check-self-contained.mjs'],
     ])
+  })
+
+  it('the calm gate of the hidden release runs the very same steps, one after another', () => {
+    const units = unitTestPlan({ files: ['src/a.test.ts'] })
+    expect(gateLanes(units, { calm: true })).toEqual([gateLanes(units).flat()])
   })
 
   it('runs the clock tests alone once the lanes passed, and before the web build and the browser', () => {

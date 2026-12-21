@@ -251,8 +251,8 @@ const gate = async (tree) => {
   // in release.mjs after the version was already public. The release still rebuilds
   // after the bump, because the version is baked in.
   const units = unitTestPlan()
-  const lanes = gateLanes(units)
-  tell(`\n▶ the ${fullGate ? 'FULL' : 'RELEASE'} gate: ${lanes.length} lanes of checks at once, each one shown when it ends\n`)
+  const lanes = gateLanes(units, { calm: process.env.OLP_GATE_CALM === '1' })
+  tell(`\n▶ the ${fullGate ? 'FULL' : 'RELEASE'} gate: ${lanes.length === 1 ? 'the checks one after another, shown when they end' : `${lanes.length} lanes of checks at once, each one shown when it ends`}\n`)
   const checked = await runLanes(lanes, shipLog)
   // process.exit in fail() drops pending stream writes, so the red lane's block would be lost from the ship log.
   await new Promise((resolve) => (shipLog ? shipLog.write('', resolve) : resolve()))

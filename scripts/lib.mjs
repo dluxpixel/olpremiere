@@ -468,9 +468,13 @@ export function unitTestPlan({ files = aloneTestFiles() } = {}) {
  * lane is a line of steps that depend on each other; the lanes share nothing. Built here, not in
  * patch.mjs, so a test can read the real lanes instead of the source text that builds them.
  * `units` is unitTestPlan(): the unit test lane is its `main`, never a bare `npx vitest run`.
+ *
+ * `calm` runs the very same steps one after another, as one lane. The hidden auto release uses it
+ * (2026-12-21): nobody waits for that one, and on a PC in its quiet power mode the four lanes slowed
+ * the unit tests from 103 s to over 500, so each gate went red on another test that ran out of time.
  */
-export function gateLanes(units) {
-  return [
+export function gateLanes(units, { calm = false } = {}) {
+  const lanes = [
     [['npx tsc --noEmit', 'typecheck (renderer)']],
     [['npx eslint .', 'lint']],
     [[units.main, 'unit tests']],
@@ -480,6 +484,7 @@ export function gateLanes(units) {
       ['node scripts/check-self-contained.mjs', 'the desktop bundle needs no node_modules'],
     ],
   ]
+  return calm ? [lanes.flat()] : lanes
 }
 
 /**
