@@ -1,17 +1,17 @@
-// Shorts auto fill (his call 2026-10-08, "Both"): a Shorts project starts in the phone screen shape,
-// and wide 16:9 footage fills the tall frame by itself, however it gets there.
+// Shorts auto fill (his call 2026-10-08, "Both"): a Shorts project starts tall, at 1080 x 1920
+// (the taller Phone shape until his ask of 2026-12-22), and wide 16:9 footage fills the tall frame by itself, however it gets there.
 //
 // What a person would check, in the order they would check it:
 //   - the Projects window has a "Shorts project" button next to "New project", and the header still
 //     fits its window with both, with the counts "Later (3)" and "Finished (12)" showing too (the
 //     tabs stay on one line and the Close button stays inside the window),
-//   - it opens a tall edit (the Phone shape, 1080 x 2112), and his 16:9 clip, added the way he adds
+//   - it opens a tall edit (9:16, 1080 x 1920), and his 16:9 clip, added the way he adds
 //     one, fills it with no black above or below,
 //   - a clip COPIED from a wide edit and pasted into the Shorts project fills it too (the one road
 //     in that used to leave bars),
 //   - the picture is not stretched: a round thing in the footage is still round, and still centred,
 //   - the exported file is exactly the frame's size with no black band, and the same round picture,
-//     in the Phone shape AND after switching the project to 9:16.
+//     in 9:16 AND after switching the project to the taller Phone shape.
 //
 // The source is a real 1920x1080 H.264 clip made with the bundled ffmpeg: a bright disc, radius 150,
 // on a blue field. A disc is the cheapest honest test of "not stretched": any squeeze or stretch turns
@@ -25,9 +25,9 @@ test.skip(!ffmpegAvailable(), 'needs the bundled ffmpeg (vendor/ffmpeg), which a
 
 const VERIFY = '_verify/shorts'
 const SRC = `${VERIFY}/disc-1920x1080.mp4`
-const PHONE_W = 1080
-const PHONE_H = 2112
+const SHORTS_W = 1080
 const SHORTS_H = 1920
+const TALL_H = 2112
 /** The disc is 300 px across in a 1080 px tall source; a cover fill scales the picture so that height is the frame's. */
 const DISC_OF_HEIGHT = 300 / 1080
 
@@ -287,18 +287,18 @@ test('a Shorts project opens tall, and a 16:9 clip added to it fills the frame w
   test.setTimeout(120_000)
   await page.goto('/')
   await editorUp(page)
-  // A plain new project is still wide, and the Shorts one is the Phone shape in the sequence AND the project default.
+  // A plain new project is still wide, and the Shorts one is 9:16 in the sequence AND the project default.
   expect(await state(page)).toMatchObject({ seqW: 1920, seqH: 1080 })
   await newShortsProject(page)
-  expect(await state(page)).toMatchObject({ seqW: PHONE_W, seqH: PHONE_H, setW: PHONE_W, setH: PHONE_H })
-  await expect(page.getByTestId('format-select')).toHaveValue('phone')
+  expect(await state(page)).toMatchObject({ seqW: SHORTS_W, seqH: SHORTS_H, setW: SHORTS_W, setH: SHORTS_H })
+  await expect(page.getByTestId('format-select')).toHaveValue('9:16')
 
   await addDisc(page)
-  expect((await state(page)).scale).toBeCloseTo(coverFor(PHONE_W, PHONE_H), 6)
+  expect((await state(page)).scale).toBeCloseTo(coverFor(SHORTS_W, SHORTS_H), 6)
 
   const disc = await drawnDisc(page)
   expect(disc.bands).toEqual({ top: 0, bottom: 0, left: 0, right: 0 })
-  expect(Math.abs(disc.pxW / disc.pxH - PHONE_W / PHONE_H) * disc.pxH).toBeLessThan(1.5)
+  expect(Math.abs(disc.pxW / disc.pxH - SHORTS_W / SHORTS_H) * disc.pxH).toBeLessThan(1.5)
   expectRoundAndCentred(disc, disc.pxW, disc.pxH, 'preview')
 })
 
@@ -316,8 +316,8 @@ test('a clip copied from a wide edit and pasted into a Shorts project fills it',
   await expect(page.locator('[data-clip-kind]')).toHaveCount(0)
   await page.keyboard.press('Control+v')
   await expect(page.locator('[data-clip-kind="video"]')).toHaveCount(1)
-  expect(await state(page)).toMatchObject({ seqW: PHONE_W, seqH: PHONE_H })
-  expect((await state(page)).scale).toBeCloseTo(coverFor(PHONE_W, PHONE_H), 6)
+  expect(await state(page)).toMatchObject({ seqW: SHORTS_W, seqH: SHORTS_H })
+  expect((await state(page)).scale).toBeCloseTo(coverFor(SHORTS_W, SHORTS_H), 6)
 
   const disc = await drawnDisc(page)
   expect(disc.bands).toEqual({ top: 0, bottom: 0, left: 0, right: 0 })
@@ -346,7 +346,7 @@ async function expectFilledFile(mp4: string, w: number, h: number): Promise<void
   expectRoundAndCentred(fileDisc(await framePixels(mp4, w, h), w, h), w, h, 'exported file')
 }
 
-test('exports a Shorts project as a 1080 x 2112 file with no band and a round disc, the same picture the preview shows', async ({ page }) => {
+test('exports a Shorts project as a 1080 x 1920 file with no band and a round disc, the same picture the preview shows', async ({ page }) => {
   test.setTimeout(300_000)
   await page.goto('/')
   await editorUp(page)
@@ -355,24 +355,24 @@ test('exports a Shorts project as a 1080 x 2112 file with no band and a round di
   const preview = await drawnDisc(page)
   expectRoundAndCentred(preview, preview.pxW, preview.pxH, 'preview')
 
-  const mp4 = await exportTo(page, 'shorts-phone')
-  await expectFilledFile(mp4, PHONE_W, PHONE_H)
+  const mp4 = await exportTo(page, 'shorts-9x16')
+  await expectFilledFile(mp4, SHORTS_W, SHORTS_H)
 })
 
-test('switch the Shorts project to 9:16 and it exports 1080 x 1920 with the clip still filling it, round', async ({ page }) => {
+test('switch the Shorts project to Phone and it exports 1080 x 2112 with the clip still filling it, round', async ({ page }) => {
   test.setTimeout(300_000)
   await page.goto('/')
   await editorUp(page)
   await newShortsProject(page)
   await addDisc(page)
-  await page.getByTestId('format-select').selectOption('9:16')
-  await expect(page.getByTestId('format-select')).toHaveValue('9:16')
-  expect(await state(page)).toMatchObject({ seqW: PHONE_W, seqH: SHORTS_H })
-  expect((await state(page)).scale).toBeCloseTo(coverFor(PHONE_W, SHORTS_H), 6)
+  await page.getByTestId('format-select').selectOption('phone')
+  await expect(page.getByTestId('format-select')).toHaveValue('phone')
+  expect(await state(page)).toMatchObject({ seqW: SHORTS_W, seqH: TALL_H })
+  expect((await state(page)).scale).toBeCloseTo(coverFor(SHORTS_W, TALL_H), 6)
   const preview = await drawnDisc(page)
   expect(preview.bands).toEqual({ top: 0, bottom: 0, left: 0, right: 0 })
   expectRoundAndCentred(preview, preview.pxW, preview.pxH, 'preview')
 
-  const mp4 = await exportTo(page, 'shorts-9x16')
-  await expectFilledFile(mp4, PHONE_W, SHORTS_H)
+  const mp4 = await exportTo(page, 'shorts-tall')
+  await expectFilledFile(mp4, SHORTS_W, TALL_H)
 })

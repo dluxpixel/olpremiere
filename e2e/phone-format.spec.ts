@@ -152,8 +152,8 @@ test('the Phone shape is in the picker after 9:16, stays compact, and switching 
   )
   expect(listed).toEqual([
     ['16:9', '16:9 Wide'],
-    ['9:16', '9:16 Shorts'],
-    ['phone', 'Phone screen: TikTok and Reels'],
+    ['9:16', '9:16 TikTok, Reels, Shorts'],
+    ['phone', 'Phone, taller than 9:16'],
     ['1:1', '1:1 Square'],
   ])
 

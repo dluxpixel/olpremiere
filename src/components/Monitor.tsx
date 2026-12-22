@@ -732,7 +732,7 @@ export function Monitor() {
             <CompactSelect
               testId="format-select"
               label="Aspect ratio"
-              title="Aspect ratio: the shape of the video. 16:9 is widescreen, 9:16 is a tall Short, Phone is a little taller so it fills a phone screen in TikTok and Reels, 1:1 is square."
+              title="Aspect ratio: the shape of the video. 16:9 is widescreen, 9:16 is the normal tall one for TikTok, Reels and Shorts, Phone is a little taller than that, 1:1 is square."
               value={aspectKey}
               options={formatOptions}
               onChange={(key) => {

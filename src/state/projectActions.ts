@@ -38,7 +38,7 @@ export async function openProject(id: string): Promise<void> {
 
 /**
  * Start a fresh project in a new tab (the current one autosaves first). `start` is the
- * shape it opens in: wide as ever, or the phone screen shape for a Shorts project.
+ * shape it opens in: wide as ever, or 9:16 for a Shorts project.
  */
 export async function createProject(start: ProjectStart = 'wide'): Promise<void> {
   if (!guardRoom()) return

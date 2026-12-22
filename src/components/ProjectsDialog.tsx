@@ -305,7 +305,7 @@ export function ProjectsDialog({ onClose, view = 'active' }: { onClose: () => vo
                 <Button
                   variant="secondary"
                   data-testid="project-new-shorts"
-                  title="Starts tall, the shape of TikTok's play area on an iPhone. Wide footage fills it by itself."
+                  title="Starts tall, 1080 x 1920, the normal size for TikTok, Reels and Shorts. Wide footage fills it by itself."
                   onClick={() => {
                     void createProject('shorts').then(onClose)
                   }}

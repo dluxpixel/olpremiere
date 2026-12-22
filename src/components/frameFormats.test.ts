@@ -1,6 +1,6 @@
-// The picker's frame shapes. The new one is the phone screen shape (his ask, 2026-10-05), and
-// the three that were there before must come out exactly as they were: old projects and YouTube
-// Shorts still use 9:16.
+// The picker's frame shapes. 9:16 is the normal one for TikTok, Reels and Shorts, and what a Shorts
+// project starts in (his ask, 2026-12-22). The taller Phone shape (2026-10-05) stays in the list so
+// projects saved in it still open as they were.
 
 import { describe, expect, it } from 'vitest'
 import { CUSTOM_FORMAT_KEY, FORMAT_OPTIONS, FORMATS, aspectKeyFor, startFrame } from './frameFormats'
@@ -8,17 +8,17 @@ import { CUSTOM_FORMAT_KEY, FORMAT_OPTIONS, FORMATS, aspectKeyFor, startFrame } 
 const byKey = (key: string) => FORMATS.find((f) => f.key === key)!
 
 describe('the frame shapes', () => {
-  it('keeps 16:9 Wide, 9:16 Shorts and 1:1 Square exactly as they were', () => {
+  it('keeps the wide, the 9:16 and the square frame at their sizes', () => {
     expect(byKey('16:9')).toMatchObject({ short: '16:9', label: '16:9 Wide', w: 1920, h: 1080 })
-    expect(byKey('9:16')).toMatchObject({ short: '9:16', label: '9:16 Shorts', w: 1080, h: 1920 })
+    expect(byKey('9:16')).toMatchObject({ short: '9:16', label: '9:16 TikTok, Reels, Shorts', w: 1080, h: 1920 })
     expect(byKey('1:1')).toMatchObject({ short: '1:1', label: '1:1 Square', w: 1080, h: 1080 })
   })
 
-  it('adds the phone screen shape, 1080 x 2112, right after 9:16 Shorts', () => {
+  it('keeps the taller phone shape, 1080 x 2112, right after 9:16', () => {
     expect(FORMATS.map((f) => f.key)).toEqual(['16:9', '9:16', 'phone', '1:1'])
     expect(byKey('phone')).toMatchObject({
       short: 'Phone',
-      label: 'Phone screen: TikTok and Reels',
+      label: 'Phone, taller than 9:16',
       w: 1080,
       h: 2112,
     })
@@ -27,8 +27,8 @@ describe('the frame shapes', () => {
   it('says the short name on the closed select and the full one in the list', () => {
     expect(FORMAT_OPTIONS.map((o) => [o.value, o.short, o.long])).toEqual([
       ['16:9', '16:9', '16:9 Wide'],
-      ['9:16', '9:16', '9:16 Shorts'],
-      ['phone', 'Phone', 'Phone screen: TikTok and Reels'],
+      ['9:16', '9:16', '9:16 TikTok, Reels, Shorts'],
+      ['phone', 'Phone', 'Phone, taller than 9:16'],
       ['1:1', '1:1', '1:1 Square'],
     ])
   })
@@ -51,7 +51,7 @@ describe('the frame shapes', () => {
     expect(new Set(FORMATS.map((f) => (f.w / f.h).toFixed(5))).size).toBe(FORMATS.length)
   })
 
-  it('makes the phone shape the one TikTok and Reels play in, which is what he measured', () => {
+  it('makes the phone shape the play area measured on one iPhone', () => {
     // iPhone screen 1179 x 2556, minus the 83 pt (249 px) bottom bar: 1179 x 2307.
     const area = 1179 / (2556 - 83 * 3)
     const phone = byKey('phone')
@@ -106,9 +106,9 @@ describe('the shape a new project starts in', () => {
     expect(aspectKeyFor(startFrame('wide').w, startFrame('wide').h)).toBe('16:9')
   })
 
-  it('a Shorts project is the phone screen shape, the one TikTok and Reels play', () => {
-    expect(startFrame('shorts')).toEqual({ w: 1080, h: 2112 })
-    expect(aspectKeyFor(startFrame('shorts').w, startFrame('shorts').h)).toBe('phone')
+  it('a Shorts project is 9:16, 1080 x 1920, the size TikTok, Reels and Shorts all take', () => {
+    expect(startFrame('shorts')).toEqual({ w: 1080, h: 1920 })
+    expect(aspectKeyFor(startFrame('shorts').w, startFrame('shorts').h)).toBe('9:16')
   })
 
   it('is always one of the shapes the picker offers, so the select reads true', () => {

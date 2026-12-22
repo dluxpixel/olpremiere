@@ -153,7 +153,7 @@ for (const s of SIZES) {
 test('the aspect list and the Preview list open with the full names', async ({ page }) => {
   await open(page, 1280, 720, 280, 450)
   for (const [id, closed, listed] of [
-    ['format-select', '16:9', ['16:9 Wide', '9:16 Shorts', 'Phone screen: TikTok and Reels', '1:1 Square']],
+    ['format-select', '16:9', ['16:9 Wide', '9:16 TikTok, Reels, Shorts', 'Phone, taller than 9:16', '1:1 Square']],
     ['preview-quality', 'Full', ['Full quality', 'Half (faster)', 'Quarter (fastest)']],
   ] as const) {
     const select = page.getByTestId(id)
