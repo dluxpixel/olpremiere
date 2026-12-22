@@ -246,6 +246,21 @@ describe('ways out', () => {
     expect(useTextEdit.getState().editing).toBeNull()
   })
 
+  it('typing that starts in the moment a playing video stops goes on once the picture is measured', () => {
+    const clip = seed()
+    useStore.getState().setUI({ playing: true, selection: [clip.id] })
+    mountOverlay()
+    // What T does in a playing gym reel: stop, add, type, all before the overlay is back.
+    act(() => {
+      useStore.getState().setUI({ playing: false })
+      startTextEdit(clip.id, true)
+    })
+    expect(useTextEdit.getState().editing?.clipId).toBe(clip.id)
+    expect(screen.getByTestId('text-edit-field')).toBe(document.activeElement)
+    act(() => useStore.getState().setUI({ playing: true }))
+    expect(useTextEdit.getState().editing).toBeNull()
+  })
+
   it('the overlay going away ends it, so nothing is left over to come back', () => {
     seed()
     mountOverlay()

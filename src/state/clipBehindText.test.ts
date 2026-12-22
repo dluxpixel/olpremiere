@@ -577,17 +577,17 @@ describe('from the inspector and the menu', () => {
     updateTitle(t().id, { text: long }, 'text')
     expect(size()).toBe(56)
     updateTitle(t().id, { text: 'one' }, 'text')
-    expect(size()).toBe(76)
-    setTitlesFontSize([t().id], 66)
+    expect(size()).toBe(82)
+    setTitlesFontSize([t().id], 70)
     for (const words of ['rep '.repeat(10), long, 'one']) updateTitle(t().id, { text: words }, 'text')
-    expect(size()).toBe(66)
+    expect(size()).toBe(70)
   })
 
   it('the T key adds a text like the cards, in the middle, with the next clip behind it, in one step', () => {
     useStore.getState().setUI({ playheadS: 24 })
     addTitleClip('one more thing')
     const t = videoTracks(now())[1]!.clips.at(-1)!
-    expect(t.title).toMatchObject({ text: 'one more thing', fontSizePx: 76, align: 'center', vAlign: 'middle', outline: { widthPx: 8 } })
+    expect(t.title).toMatchObject({ text: 'one more thing', fontSizePx: 82, align: 'center', vAlign: 'middle', outline: { widthPx: 8 } })
     expect(t.title!.fontFamily).toContain('TikTok Sans')
     expect([t.transform.x, t.transform.y, t.title!.offsetXPx, t.title!.offsetYPx]).toEqual([0, 0, 0, 0])
     expect(v1(now()).at(-1)!.slice(0, 2)).toEqual(['c', 24])
@@ -611,18 +611,89 @@ describe('from the inspector and the menu', () => {
     ])
   })
 
-  it('the T key in the middle of a full reel adds the text right there, on a line of its own, and no footage', () => {
-    useStore.getState().setUI({ playheadS: 9 })
+  /** The texts on the cards' line: a card by its id, his own by its words, each from when to when. */
+  const turns = () => videoTracks(now())[1]!.clips.map((c) => [c.title?.text ?? c.id, r(c.startS), r(clipEndS(c))])
+  const addAt = (playheadS: number, words = 'wait') => {
+    useStore.getState().setUI({ playheadS })
+    addTitleClip(words)
+  }
+
+  it('the T key in the middle of a text takes over from it, and stays until the next one comes in', () => {
     const before = now()
-    addTitleClip('wait')
+    addAt(10)
+    expect(turns()).toEqual([['t1', 0, 4], ['t2', 4, 8], ['t3', 8, 10], ['wait', 10, 14], ['t4', 14, 20], ['t5', 20, 24]])
+    expect([v1(now()), a1(now()), now().durationS, videoTracks(now()).length]).toEqual([v1(before), a1(before), before.durationS, 2])
+    useStore.getState().undo()
+    expect(now()).toEqual(before)
+  })
+
+  it('the T key on a text that has only just come up goes before it, so none of it is lost', () => {
+    addAt(8.4)
+    expect(turns().slice(2, 5)).toEqual([['wait', 8, 11], ['t3', 11, 14], ['t4', 14, 20]])
+  })
+
+  it('the T key near the end of a text has the next one start a little later, which keeps at least half its time', () => {
+    addAt(13.5)
+    expect(turns().slice(2, 5)).toEqual([['t3', 8, 13.5], ['wait', 13.5, 16.5], ['t4', 16.5, 20]])
+    useStore.getState().undo()
+    addAt(19.5)
+    expect(turns().slice(3)).toEqual([['t4', 14, 19.5], ['wait', 19.5, 22], ['t5', 22, 24]])
+  })
+
+  it('the T key over the last text runs on past the end, with footage behind it', () => {
+    addAt(22)
+    expect(turns().slice(4)).toEqual([['t5', 20, 22], ['wait', 22, 25]])
+    expect(v1(now()).at(-1)![2]).toBe(25)
+  })
+
+  it('takes turns with a text he added before, too', () => {
+    addAt(10)
+    addAt(12, 'and now')
+    expect(turns().slice(2, 5)).toEqual([['t3', 8, 10], ['wait', 10, 12], ['and now', 12, 14]])
+  })
+
+  it('is always in the picture he looks at, also when a short text leaves it little time', () => {
+    const p = useStore.getState().project
+    const short = { ...reel([0, 4, 8, 9.6, 20]), id: p.activeSequenceId }
+    useStore.getState().setProject({ ...p, sequences: { [p.activeSequenceId]: short } })
+    addAt(8.9)
+    const his = videoTracks(now())[1]!.clips.find((c) => c.title)!
+    const { playheadS } = useStore.getState().ui
+    expect([r(his.startS), r(playheadS)]).toEqual([8, 8])
+    expect(playheadS).toBeLessThan(clipEndS(his))
+    addAt(8.2, 'again')
+    addAt(8.2, 'and again')
+    const last = videoTracks(now())[1]!.clips.find((c) => c.title?.text === 'and again')!
+    const at = useStore.getState().ui.playheadS
+    expect(at >= last.startS && at < clipEndS(last)).toBe(true)
+  })
+
+  it('never cuts a logo or a border over the whole video, or a picture he put in a corner', () => {
+    const p = useStore.getState().project
+    const tryOn = (clips: Clip[], at: number) => {
+      const seq = { ...reel(), id: p.activeSequenceId }
+      const tracks = seq.tracks.map((t, i) => (i === 1 ? { ...t, clips } : t))
+      useStore.getState().setProject({ ...p, sequences: { [p.activeSequenceId]: { ...seq, tracks } } })
+      addAt(at)
+      expect(videoTracks(now())[1]!.clips).toEqual(clips)
+      const his = videoTracks(now())[2]!.clips[0]!
+      expect([his.startS, r(clipEndS(his))]).toEqual([at, at + 3])
+    }
+    tryOn([makeClip({ id: 'logo', assetId: 'card', outS: 24 })], 10)
+    const corner = (id: string, startS: number) => {
+      const c = makeClip({ id, assetId: 'card', startS, outS: 5 })
+      return { ...c, transform: { ...c.transform, scale: 0.2 } }
+    }
+    tryOn([corner('one', 5), corner('two', 10)], 8)
+  })
+
+  it('goes on a line of its own where the line of the cards is locked, and leaves the cards alone', () => {
+    const locked = { ...now(), tracks: now().tracks.map((t, i) => (i === 1 ? { ...t, locked: true } : t)) }
+    const p = useStore.getState().project
+    useStore.getState().setProject({ ...p, sequences: { [p.activeSequenceId]: locked } })
+    addAt(10)
     expect(videoTracks(now()).map((t) => t.clips.length)).toEqual([2, 5, 1])
-    expect(videoTracks(now())[2]!.clips[0]!.startS).toBe(9)
-    expect(v1(now())).toEqual(v1(before))
-    expect(now().durationS).toBe(before.durationS)
-    // The next one, at another time, goes on that same line.
-    useStore.getState().setUI({ playheadS: 15 })
-    addTitleClip('and now')
-    expect(videoTracks(now()).map((t) => t.clips.length)).toEqual([2, 5, 2])
+    expect(videoTracks(now())[1]).toEqual(videoTracks(locked)[1])
   })
 
   it('a duplicated card at the end gets a clip behind it too, in the same step, and so does a pasted one', () => {

@@ -285,6 +285,9 @@ export function MonitorTransformOverlay({
   useEffect(() => {
     if (playing || previewing) endTextEdit()
   }, [playing, previewing])
+  // Whatever way this overlay leaves the screen, no typing is left over to come back with it. Here
+  // and not in OverlayInner, which comes up fresh when T stops a playing reel and starts the typing.
+  useEffect(() => () => endTextEdit(), [])
   if (playing || previewing) return null
   return <OverlayInner canvas={canvas} chromeHidden={chromeHidden} />
 }
@@ -348,8 +351,9 @@ function OverlayInner({ canvas, chromeHidden }: { canvas: HTMLCanvasElement | nu
       !c.title ||
       !!c.adjustment ||
       trackKind !== 'video' ||
-      !box ||
-      box.w <= 0 ||
+      !canvas ||
+      // Null is a picture not measured yet: just come up, with the typing already started.
+      (box !== null && box.w <= 0) ||
       seq.durationS <= 0 ||
       chromeHidden ||
       selection.length !== 1 ||
@@ -358,8 +362,6 @@ function OverlayInner({ canvas, chromeHidden }: { canvas: HTMLCanvasElement | nu
       playheadS >= clipEndS(c)
     if (gone) endTextEdit()
   })
-  // Whatever way this overlay leaves the screen, no typing is left over to come back with it.
-  useEffect(() => () => endTextEdit(), [])
   // Enter with ONE title selected, and the focus not in a field, button or menu, starts typing on it.
   // A listener read at the keypress (getState), so it costs this component no subscription.
   useEffect(() => {

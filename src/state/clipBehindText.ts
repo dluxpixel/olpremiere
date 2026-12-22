@@ -418,6 +418,56 @@ export function lineForNewText(seq: Sequence, assets: Assets, startS: number, du
   return { seq: grown, trackId: grown.tracks.find((t) => !seq.tracks.includes(t))!.id }
 }
 
+/** A text on screen for less than this has not been read: a new one there comes before it, not after it. */
+const BEGUN_S = 1
+/** A new text on screen for at least this long does not need any time of the text after it. */
+const ENOUGH_S = 1.5
+/** A card he made smaller than this share of the frame is a picture in a corner, not a text. */
+const CARD_SCALE = 0.5
+
+/**
+ * Room for a text he adds while the reel is showing one of its own: they take turns, never two at
+ * once. His words, 2026-12-22: "Automatically, when the text disappears, a new one comes in." The
+ * text that is up goes when his comes, and his stays until the next one comes in. One that has only
+ * just come up waits for his instead. Where that leaves his too short, the next one starts a little
+ * later, and keeps at least half its time. The reel stays as long as it is, clips and all.
+ *
+ * Null where there is nothing to make room on: no text up or coming, the cards' line locked or
+ * hidden, or something else on that line. Then he gets a line of its own (lineForNewText). One
+ * full frame picture alone is a logo or a border over the whole video, and is never cut.
+ */
+export function turnForNewText(
+  seq: Sequence,
+  assets: Assets,
+  startS: number,
+  durationS: number,
+): { seq: Sequence; trackId: Id; startS: number; durationS: number } | null {
+  const lines = videoTracks(seq)
+  const card = (c: Clip): boolean => c.enabled && c.transform.scale >= CARD_SCALE && isCard(c, seq, assets)
+  const i = lines.findIndex((t, k) => k > 0 && t.clips.filter(card).length > 1)
+  const line = lines[i]
+  if (!line || line.locked || line.muted) return null
+  const f = (s: number): number => Math.round(s * seq.fps)
+  const texts = inOrder(line.clips.filter((c) => card(c) || (c.enabled && isTitleClip(c))))
+  // The frame he is looking at, also when the playhead stands between two.
+  const wantF = Math.floor(startS * seq.fps + EPS)
+  const up = texts.find((t) => f(t.startS) <= wantF && wantF < f(clipEndS(t)))
+  const read = up !== undefined && wantF - f(up.startS) >= f(BEGUN_S)
+  const startF = up && !read ? f(up.startS) : wantF
+  const next = texts.find((t) => f(t.startS) >= startF)
+  let endF = Math.max(startF + f(durationS), read ? f(clipEndS(up)) : 0)
+  if (next && f(next.startS) < endF) {
+    const nextF = f(next.startS)
+    endF = nextF - startF >= f(ENOUGH_S) ? nextF : Math.min(endF, nextF + Math.floor((f(clipEndS(next)) - nextF) / 2))
+  } else if (!up) return null
+  if (endF <= startF || videoAbove(seq, assets, startF / seq.fps, endF / seq.fps) > i) return null
+  let out = read ? trimClipTo(seq, assets, up.id, 'out', startF / seq.fps) : seq
+  if (next && f(next.startS) < endF) out = trimClipTo(out, assets, next.id, 'in', endF / seq.fps)
+  const at = { startS: startF / seq.fps, durationS: (endF - startF) / seq.fps }
+  const free = videoTracks(out)[i]!
+  return canPlace(free, at.startS, at.durationS) ? { seq: out, trackId: free.id, ...at } : null
+}
+
 /** The texts of a reel among `ids`, in the order they come up. */
 export function textsAmong(seq: Sequence, assets: Assets, ids: readonly Id[]): Id[] {
   return reelTexts(seq, assets)

@@ -13,14 +13,14 @@ describe('reelTextStyle', () => {
       const s = reelTextStyle(words(n))
       return [s.fontSizePx, Math.round(s.reelFit.wrapEm * s.fontSizePx), Math.round(s.lineHeight * s.fontSizePx), s.outline.widthPx]
     }
-    expect([0, 1, 8].map(at)).toEqual([[76, 724, 88, 8], [76, 724, 88, 8], [76, 724, 88, 8]])
-    expect([9, 14].map(at)).toEqual([[66, 716, 76, 8], [66, 716, 76, 8]])
-    expect([15, 22].map(at)).toEqual([[60, 716, 69, 6], [60, 716, 69, 6]])
+    expect([0, 1, 8].map(at)).toEqual([[82, 780, 95, 8], [82, 780, 95, 8], [82, 780, 95, 8]])
+    expect([9, 14].map(at)).toEqual([[70, 760, 81, 8], [70, 760, 81, 8]])
+    expect([15, 22].map(at)).toEqual([[62, 740, 71, 6], [62, 740, 71, 6]])
     expect([23, 60].map(at)).toEqual([[56, 700, 64, 6], [56, 700, 64, 6]])
   })
 
   it('counts words, not spaces or new lines', () => {
-    expect(reelTextStyle('  one\ntwo   three \n').fontSizePx).toBe(76)
+    expect(reelTextStyle('  one\ntwo   three \n').fontSizePx).toBe(82)
   })
 })
 
@@ -41,14 +41,14 @@ describe('reelTextRetyped', () => {
 
   it('leaves a size he set himself alone, also one that is a step of its own', () => {
     expect(reelTextRetyped(withTitleFontSize(text(5), 100), words(30))).toEqual({})
-    for (const his of [56, 60, 66, 100]) expect(typed(withTitleFontSize(text(3), his), 9, 15, 30, 3).fontSizePx).toBe(his)
-    expect(typed(withTitleFontSize(text(30), 76), 15, 3, 30).fontSizePx).toBe(76)
+    for (const his of [56, 62, 70, 100]) expect(typed(withTitleFontSize(text(3), his), 9, 15, 30, 3).fontSizePx).toBe(his)
+    expect(typed(withTitleFontSize(text(30), 82), 15, 3, 30).fontSizePx).toBe(82)
   })
 
   it('leaves an edge he set himself alone, also one that is a step of its own', () => {
     const his = { ...text(3), outline: { color: '#000000', widthPx: 6 } }
     expect(typed(his, 15).outline!.widthPx).toBe(6)
-    expect(typed(his, 15, 30, 3)).toMatchObject({ fontSizePx: 76, outline: { widthPx: 6 } })
+    expect(typed(his, 15, 30, 3)).toMatchObject({ fontSizePx: 82, outline: { widthPx: 6 } })
   })
 
   it('leaves an edge he changed or took off alone, and keeps his colour', () => {
@@ -58,6 +58,6 @@ describe('reelTextRetyped', () => {
   })
 
   it('does nothing to a text that is no reel text', () => {
-    expect(reelTextRetyped({ ...defaultTitleDef(words(5)), fontSizePx: 76 }, words(30))).toEqual({})
+    expect(reelTextRetyped({ ...defaultTitleDef(words(5)), fontSizePx: 82 }, words(30))).toEqual({})
   })
 })

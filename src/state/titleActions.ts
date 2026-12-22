@@ -12,6 +12,7 @@ import { lastFrameS } from '../engine/timecode'
 import { clipDurationS, recomputeDuration, resolveStart } from '../engine/timeline'
 import {
   activeSequence,
+  clipEndS,
   defaultTitleDef,
   newAdjustmentClip,
   newTitleClip,
@@ -25,7 +26,8 @@ import {
 } from '../engine/types'
 import { startTextEdit } from '../components/MonitorTextEdit'
 import { applyAppearanceToClip, getDefaultTextAppearance } from './appearanceActions'
-import { isCardReel, lineForNewText, withClipBehindNewText } from './clipBehindText'
+import { isCardReel, lineForNewText, turnForNewText, withClipBehindNewText } from './clipBehindText'
+import { pausePlayback } from './playbackControl'
 import { useSettings } from './settings'
 import { updateActiveSequence, useStore } from './store'
 import { titleLookById } from './titleShelf'
@@ -53,6 +55,8 @@ export function addTitleClip(text?: string): void {
   if (reel && isCardReel(activeSequence(project), project.assets)) {
     const words = text ?? (tiktokMode ? '' : 'Title')
     const def = { ...defaultTitleDef(words), ...reel.style, ...reelTextStyle(words) }
+    // The field to type in only shows on a paused picture, and an empty text must not take a card's place.
+    if (tiktokMode) pausePlayback()
     // The cards come and go on the frame, so this does too.
     addTitle(def, undefined, reel.durationS, 'Add title', undefined, tiktokMode)
     return
@@ -110,13 +114,15 @@ function addTitle(
   // appears" applies every time (compiled to keyframes up front).
   if (appearance && !isEmptyAppearance(appearance)) clip = applyAppearanceToClip(clip, appearance, seq.width, seq.height)
   updateActiveSequence(label, (from) => {
-    // The cards of a gym reel fill their line from end to end, so its texts get a line above.
-    const line = reel ? lineForNewText(from, s.project.assets, wantS, clipDurationS(clip)) : { seq: from, trackId: target!.id }
+    // The cards of a gym reel fill their line from end to end. A text he adds takes its turn with
+    // them; one off the shelf, with a place of its own on the picture, gets a line above.
+    const turn = reel && def.reelFit ? turnForNewText(from, s.project.assets, wantS, clipDurationS(clip)) : null
+    const line = turn ?? (reel ? lineForNewText(from, s.project.assets, wantS, clipDurationS(clip)) : { seq: from, trackId: target!.id })
     const sq = line.seq
     const track = sq.tracks.find((t) => t.id === line.trackId)
     if (!track) return from
     const startS = reel ? Math.max(0, wantS) : resolveStart(track, wantS, clipDurationS(clip))
-    const placed: Clip = { ...clip, startS }
+    const placed: Clip = turn ? { ...clip, startS: turn.startS, outS: clip.inS + turn.durationS } : { ...clip, startS }
     const tracks = sq.tracks.map((t) =>
       t.id === track.id
         ? { ...t, clips: [...t.clips, placed].sort((a, b) => a.startS - b.startS) }
@@ -124,7 +130,11 @@ function addTitle(
     )
     return withClipBehindNewText(recomputeDuration({ ...sq, tracks }), s.project.assets, clip.id)
   })
-  s.setUI({ selection: [clip.id], ...(atEnd && !s.ui.playing ? { playheadS: wantS } : {}) })
+  // He sees the text he just added: one that had to come in before or after the playhead takes it along.
+  const added = findClip(clip.id)
+  const unseen = reel && added && (wantS < added.startS - 1e-6 || wantS >= clipEndS(added) - 1e-6)
+  const headS = unseen ? added.startS : atEnd ? wantS : null
+  s.setUI({ selection: [clip.id], ...(headS !== null && !s.ui.playing ? { playheadS: headS } : {}) })
   // Not while the video plays: the field only shows on a paused picture.
   // Marked FRESH: typing that ends with it still empty takes it away again (dropEmptyFreshTitle).
   if (typeNow && !s.ui.playing) startTextEdit(clip.id, true)

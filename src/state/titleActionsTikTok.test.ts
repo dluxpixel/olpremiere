@@ -6,6 +6,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./toasts', () => ({ useToasts: { getState: () => ({ show: () => {} }) } }))
+// The real one stops the transport, which needs sound hardware; what it leaves behind is this.
+vi.mock('./playbackControl', async (real) => ({
+  ...(await real<typeof import('./playbackControl')>()),
+  pausePlayback: () => useStore.getState().setUI({ playing: false }),
+}))
 
 import { titleInkBoxUV } from '../engine/render/titleRaster'
 import { activeSequence, defaultTitleDef, newProject, type Clip } from '../engine/types'
@@ -265,8 +270,8 @@ describe('a title started by the mode that is left empty', () => {
       id: p.activeSequenceId,
     }
     const lines = () => activeSequence(useStore.getState().project).tracks.map((t) => t.clips.map((c) => [c.assetId, c.startS, c.outS]))
-    // On the last frame, at the end, a moment after it, and over the last card.
-    for (const playheadS of [20 - 1 / 30, 20, 20.5, 18]) {
+    // On the last frame, at the end, a moment after it, over the last card, and in the middle of the reel.
+    for (const playheadS of [20 - 1 / 30, 20, 20.5, 18, 12, 10.2, 9.5]) {
       useStore.getState().setProject({ ...p, assets, sequences: { [p.activeSequenceId]: reel } })
       const before = lines()
       useStore.getState().setUI({ selection: [], playheadS, playing: false })
@@ -281,6 +286,24 @@ describe('a title started by the mode that is left empty', () => {
       // Never left standing on the black just after the end.
       expect(useStore.getState().ui.playheadS).toBeCloseTo(playheadS === 20 ? 20 - 1 / 30 : playheadS, 6)
     }
+  })
+
+  it('pressed while a gym reel plays, stops it to type, and left empty gives the card its time back', () => {
+    setTiktokMode(true)
+    const assets = {
+      a: makeAsset({ id: 'a', durationS: 60, width: 1080, height: 1920 }),
+      card: makeAsset({ id: 'card', kind: 'image', durationS: 0, width: 1080, height: 1920, hasAudio: false }),
+    }
+    const cards = [0, 5, 10, 15].map((startS) => makeClip({ assetId: 'card', startS, outS: 5 }))
+    const p = useStore.getState().project
+    const reel = { ...makeSeq([makeTrack({ clips: [makeClip({ assetId: 'a', outS: 20 })] }), makeTrack({ name: 'V2', clips: cards })], { width: 1080, height: 1920 }), id: p.activeSequenceId }
+    useStore.getState().setProject({ ...p, assets, sequences: { [p.activeSequenceId]: reel } })
+    useStore.getState().setUI({ selection: [], playheadS: 7, playing: true })
+    addTitleClip()
+    expect(useStore.getState().ui.playing).toBe(false)
+    expect(useTextEdit.getState().editing?.clipId).toBe(titles()[0]!.id)
+    endTextEdit()
+    expect(activeSequence(useStore.getState().project).tracks[1]!.clips).toEqual(cards)
   })
 
   it('leaves the playhead where it was in an edit that is no gym reel', () => {
