@@ -26,7 +26,7 @@ import { deleteAsset, importFiles, insertAssetAtPlayhead, removeUnusedAssets, un
 import { showPhoneTab } from './PhoneShell'
 import { importProjectFromFile, routeDroppedFiles } from '../state/projectFile'
 import { isReelPlanName, reelPlanDrop } from '../state/reelPlanDrop'
-import { fillReelPlanDropped, importReelPlanDropped, reelPlanIsWaiting } from '../state/reelPlanImport'
+import { fillReelPlanDropped, importReelPlanDropped, reelWaitingForDrop } from '../state/reelPlanImport'
 import { matchFilesToMissing, missingMedia, relink, relinkSummary, type MissingAsset } from '../state/relinkMedia'
 import { healProjectMedia, useMediaHeal } from '../state/mediaMirror'
 import { mediaPutBack, putBackHealed } from '../state/mediaPutBack'
@@ -117,9 +117,16 @@ function Tab({ tab, label }: { tab: LeftTab; label: string }) {
   )
 }
 
-/** Window-level OS file drag: true while a Files drag hovers the app; drop anywhere imports. */
-function useOsFileDrop(): boolean {
-  const [dragging, setDragging] = useState(false)
+/** Pictures or sound in the drag: those go to the edit he is in, never to a waiting reel. */
+const dragHoldsOtherMedia = (e: DragEvent): boolean =>
+  Array.from(e.dataTransfer?.items ?? []).some((i) => /^(image|audio)\//.test(i.type))
+
+/**
+ * Window-level OS file drag: what a drop would do, in words, while a Files drag hovers
+ * the app, else null. Drop anywhere imports.
+ */
+function useOsFileDrop(): string | null {
+  const [dragging, setDragging] = useState<string | null>(null)
   useEffect(() => {
     // dragenter/dragleave fire per nested element, so track depth.
     let depth = 0
@@ -128,7 +135,8 @@ function useOsFileDrop(): boolean {
       if (!hasFiles(e)) return
       e.preventDefault()
       depth += 1
-      setDragging(true)
+      const reel = dragHoldsOtherMedia(e) ? null : reelWaitingForDrop()
+      setDragging(reel === null ? 'Drop to import' : `Drop the clip for “${reel}”`)
     }
     const onOver = (e: DragEvent) => {
       if (!hasFiles(e)) return
@@ -138,13 +146,13 @@ function useOsFileDrop(): boolean {
     const onLeave = (e: DragEvent) => {
       if (!hasFiles(e)) return
       depth = Math.max(0, depth - 1)
-      if (depth === 0) setDragging(false)
+      if (depth === 0) setDragging(null)
     }
     const onDrop = (e: DragEvent) => {
       if (!hasFiles(e)) return
       e.preventDefault()
       depth = 0
-      setDragging(false)
+      setDragging(null)
       // Folders open: a dropped folder used to arrive as one typeless File and
       // be called unsupported. The entries are grabbed now, while the drop is
       // still readable, and walked after (dropWalk.ts).
@@ -161,7 +169,7 @@ function useOsFileDrop(): boolean {
         // folder that happens to hold a reel somewhere is still footage.
         const top =
           dropped.entries.length > 0 && files.some((f) => isReelPlanName(f.name)) ? await filesOf(dropped.entries, 1) : files
-        const reel = reelPlanDrop(files, reelPlanIsWaiting(), top)
+        const reel = reelPlanDrop(files, reelWaitingForDrop() !== null, top)
         if (reel !== null) {
           // Only what he dropped itself: main opens the folders, and a walked file would
           // reach it looking like one he dropped by hand.
@@ -1061,11 +1069,11 @@ export function LeftPanel({ width }: { width: number }) {
           <LibraryTab />
         )}
       </div>
-      {dragging && (
+      {dragging !== null && (
         <div className="pointer-events-none fixed inset-0 z-50 flex bg-black/60 p-4">
           <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-overlay border-2 border-dashed border-accent bg-accent-quiet">
             <Upload size={24} strokeWidth={1.5} className="text-accent" aria-hidden />
-            <div className="text-[14px] font-medium text-text-primary">Drop to import</div>
+            <div className="max-w-[80%] truncate text-[14px] font-medium text-text-primary">{dragging}</div>
           </div>
         </div>
       )}

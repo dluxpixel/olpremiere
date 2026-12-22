@@ -13,6 +13,7 @@ import type { ReelPlan } from '../../electron/reelPlan'
 import { plural } from '../engine/plural'
 import { nextFreeName } from '../engine/uniqueName'
 import type { MediaAsset } from '../engine/types'
+import { useCollab } from '../collab/collabControl'
 import { flushOutgoing, guardRoom, switchTo } from './editTabs'
 import { importFiles, useImportProgress } from './mediaActions'
 import { listProjects } from './persistence'
@@ -88,6 +89,15 @@ const UNUSED_SHOWN = 3
 /** Whether a dropped plan is waiting for its clip: the next drop of videos fills it. */
 export function reelPlanIsWaiting(): boolean {
   return waitingFor !== null
+}
+
+/**
+ * The name of the reel the next dropped clip goes into, or null. A reel opens as a new
+ * project, which a collab room refuses, so in a room a dropped clip is footage for the
+ * edit he is in: read as a fill, it was refused and never imported.
+ */
+export function reelWaitingForDrop(): string | null {
+  return waitingFor !== null && useCollab.getState().session === null ? waitingFor.name : null
 }
 
 /** For tests: forget a waiting plan without asking main. */

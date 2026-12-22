@@ -3,11 +3,11 @@
 // What a drop on the window hands on. A reel folder goes to main as the folder he dropped,
 // never as its walked files, and a footage folder with a reel somewhere deep in it is footage.
 
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
-  waiting: false,
+  waiting: null as string | null,
   importDropped: vi.fn<(files: File[]) => Promise<void>>(async () => {}),
   fillDropped: vi.fn<(files: File[]) => Promise<void>>(async () => {}),
   importFiles: vi.fn<(files: File[]) => Promise<string[]>>(async () => []),
@@ -25,7 +25,7 @@ vi.mock('../state/mediaActions', async (actual) => ({
 vi.mock('../state/reelPlanImport', () => ({
   importReelPlanDropped: h.importDropped,
   fillReelPlanDropped: h.fillDropped,
-  reelPlanIsWaiting: () => h.waiting,
+  reelWaitingForDrop: () => h.waiting,
 }))
 
 import type { DropEntry } from './dropWalk'
@@ -65,7 +65,7 @@ function drop(entry: DropEntry): File {
 }
 
 beforeEach(() => {
-  h.waiting = false
+  h.waiting = null
   h.importDropped.mockClear()
   h.fillDropped.mockClear()
   h.importFiles.mockClear()
@@ -90,12 +90,33 @@ describe('a drop on the window', () => {
   })
 
   it('fills a waiting plan with a clip, and imports footage with pictures as before', async () => {
-    h.waiting = true
+    h.waiting = 'leg day'
     const clip = drop(fileEntry('IMG_1.MOV'))
     await vi.waitFor(() => expect(h.fillDropped).toHaveBeenCalledTimes(1))
     expect(h.fillDropped.mock.calls[0][0][0]).toBe(clip)
     drop(dirEntry('shoot', [fileEntry('IMG_2.MOV'), fileEntry('still.png')]))
     await vi.waitFor(() => expect(h.importFiles).toHaveBeenCalledTimes(1))
     expect(h.fillDropped).toHaveBeenCalledTimes(1)
+  })
+
+  it('says which reel the clip goes into while one waits, and says import for anything else', () => {
+    const drag = (type: string, kind: 'dragenter' | 'dragleave' = 'dragenter') => {
+      const e = new Event(kind, { cancelable: true })
+      Object.defineProperty(e, 'dataTransfer', { value: { types: ['Files'], items: [{ type }] } })
+      act(() => void window.dispatchEvent(e))
+    }
+    drag('video/quicktime')
+    expect(screen.queryByText('Drop to import')).not.toBeNull()
+    drag('video/quicktime', 'dragleave')
+    expect(screen.queryByText('Drop to import')).toBeNull()
+
+    h.waiting = 'leg day'
+    drag('video/quicktime')
+    expect(screen.queryByText('Drop the clip for “leg day”')).not.toBeNull()
+    drag('video/quicktime', 'dragleave')
+    // A picture goes into the edit he is in, so it never promises the reel.
+    drag('image/png')
+    expect(screen.queryByText('Drop to import')).not.toBeNull()
+    drag('image/png', 'dragleave')
   })
 })

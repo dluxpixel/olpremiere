@@ -43,7 +43,8 @@ vi.mock('./toasts', () => ({
   },
 }))
 vi.mock('./playbackControl', () => ({ pausePlayback: () => {} }))
-vi.mock('../collab/collabControl', () => ({ useCollab: { getState: () => ({ session: null }) } }))
+const room = vi.hoisted(() => ({ session: null as object | null }))
+vi.mock('../collab/collabControl', () => ({ useCollab: { getState: () => ({ session: room.session }) } }))
 vi.mock('./transcribeActions', () => ({ useTranscribe: { getState: () => ({ status: 'idle' }) } }))
 vi.mock('./voiceRecorder', () => ({
   useRecorder: { getState: () => ({ recording: false, pendingTake: null, keeping: false }) },
@@ -76,7 +77,7 @@ vi.mock('./persistence', () => ({
   listProjects: vi.fn(async () => [...saved.values()].map((p) => ({ id: p.id, name: p.name, updatedAt: 0 }))),
 }))
 
-const { importReelPlan, importReelPlanDropped, fillReelPlanDropped, reelPlanIsWaiting, resetReelPlanWaitingForTests } = await import(
+const { importReelPlan, importReelPlanDropped, fillReelPlanDropped, reelPlanIsWaiting, reelWaitingForDrop, resetReelPlanWaitingForTests } = await import(
   './reelPlanImport'
 )
 const { useStore } = await import('./store')
@@ -472,6 +473,17 @@ describe('a reel plan dragged onto the window', () => {
     // The wait is over here, in main and on screen.
     expect(api.reelPlanCancelWait).toHaveBeenCalledTimes(1)
     expect(up.has(WAIT)).toBe(false)
+  })
+
+  it('in a collab room a dropped clip is footage again, and the reel goes on waiting', async () => {
+    shell(async () => waiting)
+    await importReelPlanDropped([])
+    expect(reelWaitingForDrop()).toBe('reel-plan')
+    room.session = {}
+    expect(reelWaitingForDrop()).toBeNull()
+    expect(reelPlanIsWaiting()).toBe(true)
+    room.session = null
+    expect(reelWaitingForDrop()).toBe('reel-plan')
   })
 
   it('the waiting toast stays for a day, and closing it without Cancel lets the plan go too', async () => {
