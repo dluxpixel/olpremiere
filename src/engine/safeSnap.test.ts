@@ -56,13 +56,10 @@ describe('safeSnap', () => {
     expect(r.guideX).toBe(0)
   })
 
-  it('sticks the centre to the safe area centre lines (x 475, y 815)', () => {
-    // box centre starts at (450, 450). Moved by (20, 360): centre at (470, 810), 5 off each line.
+  it('has no centre line of its own: a text is centred on the frame, not on the safe area', () => {
+    // box centre starts at (450, 450). Moved by (20, 360): 5 off the middle of the safe area (475, 815).
     const r = snap(box(300, 400), 20, 360)
-    expect(r.dx).toBe(25)
-    expect(r.dy).toBe(365)
-    expect(r.guideX).toBe(475)
-    expect(r.guideY).toBe(815)
+    expect([r.dx, r.dy, r.guideX, r.guideY]).toEqual([20, 360, null, null])
   })
 
   it('never blocks: past the snap distance the move is exactly what was asked, and no guide shows', () => {
@@ -82,8 +79,8 @@ describe('safeSnap', () => {
   })
 
   it('takes the nearest of the lines on an axis', () => {
-    // a small safe area, so two lines are in reach: the top edge is 2 from the safe top, the centre 8 from the centre line
-    const small = { x: 0, y: 0, w: 100, h: 30 }
+    // a small safe area, so two lines are in reach: the top edge is 2 from the safe top, the bottom edge 8 from the safe bottom
+    const small = { x: 0, y: 0, w: 100, h: 20 }
     const r = safeSnap({ minX: 0, maxX: 10, minY: 2, maxY: 12 }, 0, 0, small, 12, null)
     expect(r.dy).toBe(-2)
     expect(r.guideY).toBe(0)
@@ -95,15 +92,13 @@ describe('safeSnap', () => {
     expect(r.guideY).toBeNull()
   })
 
-  it('on a frame without guides it sticks to the frame edges and its centre', () => {
+  it('on a frame without guides it sticks to the frame edges', () => {
     const wide = { x: 0, y: 0, w: 1920, h: 1080 }
     const b = box(300, 400)
     const r = safeSnap(b, -295, 0, wide, 12, null)
     expect(r.dx).toBe(-300)
     expect(r.guideX).toBe(0)
     expect(r.overlaps).toEqual([])
-    const c = safeSnap(b, 505, 0, wide, 12, null) // centre 450 + 505 = 955, 5 from 960
-    expect(c.dx).toBe(510)
   })
 
   it('uses the Phone shape reduced bottom', () => {
@@ -171,16 +166,16 @@ describe('alignShiftX', () => {
     expect(after(b, alignShiftX(b, SAFE, 'right', 1080)).maxX).toBe(950 - 48)
   })
 
-  it('centre puts the box centre on the safe area centre, not the frame centre', () => {
+  it('centre puts the box centre on the frame centre, not the middle of the safe area', () => {
     const b = wide(10)
     const a = after(b, alignShiftX(b, SAFE, 'center', 1080))
-    expect((a.minX + a.maxX) / 2).toBe(475)
+    expect((a.minX + a.maxX) / 2).toBe(540)
   })
 
   it('moves nothing that already sits there', () => {
     expect(alignShiftX(wide(48), SAFE, 'left', 1080)).toBe(0)
     expect(alignShiftX(wide(950 - 48 - 400), SAFE, 'right', 1080)).toBe(0)
-    expect(alignShiftX(wide(275), SAFE, 'center', 1080)).toBe(0)
+    expect(alignShiftX(wide(340), SAFE, 'center', 1080)).toBe(0)
   })
 
   it('works on the Phone shape, where only the bottom band differs, so the sides are the same', () => {

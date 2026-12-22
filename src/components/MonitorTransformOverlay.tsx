@@ -682,13 +682,14 @@ function OverlayInner({ canvas, chromeHidden }: { canvas: HTMLCanvasElement | nu
               guideX = null
               guideY = null
             } else {
-              // The safe area's lines win where they hold (a pull, never a wall: safeSnap.ts).
+              // The safe area's edges win where they hold (a pull, never a wall: safeSnap.ts), but never
+              // over the frame's own middle: a wide text could not be centred again.
               const sn = safeSnap(drag.safe.box, x - drag.startTf.x, y - drag.startTf.y, drag.safe.rect, SAFE_SNAP_PX / k, drag.safe.regions)
-              if (sn.guideX !== null) {
+              if (sn.guideX !== null && snapped.guideX !== seq.width / 2) {
                 nx = drag.startTf.x + sn.dx
                 guideX = sn.guideX
               }
-              if (sn.guideY !== null) {
+              if (sn.guideY !== null && snapped.guideY !== seq.height / 2) {
                 ny = drag.startTf.y + sn.dy
                 guideY = sn.guideY
               }

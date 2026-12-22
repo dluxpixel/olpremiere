@@ -17,11 +17,13 @@ import {
   withTitleFontSize,
   type AppearanceSpec,
   type Clip,
+  type Project,
   type TitleDef,
   type Track,
 } from '../engine/types'
 import { startTextEdit } from '../components/MonitorTextEdit'
 import { applyAppearanceToClip, getDefaultTextAppearance } from './appearanceActions'
+import { isCardReel, lineForNewText, withClipBehindNewText } from './clipBehindText'
 import { useSettings } from './settings'
 import { updateActiveSequence, useStore } from './store'
 import { titleLookById } from './titleShelf'
@@ -35,13 +37,27 @@ function titleTargetTrack(tracks: Track[]): Track | undefined {
   return [...vids].reverse().find((t) => !t.locked)
 }
 
+/** What a text wears in a gym reel, so it looks like the cards beside it: their size, edge and line step. */
+const REEL_TEXT: Partial<TitleDef> = { fontSizePx: 56, lineHeight: 1.18, outline: { color: '#000000', widthPx: 6 } }
+
 /**
- * A new title at the playhead (the T key and the toolbar button). In TikTok text mode it is the
- * tiktok-plain look, at the middle of the SAFE area rather than the frame, empty, and straight
- * into typing on the video. Out of the mode it is the plain default title, exactly as before.
+ * A new title at the playhead (the T key and the toolbar button). In a gym reel it is a text like
+ * the reel's own cards, TikTok's font with a black edge. In TikTok text mode it is the
+ * tiktok-plain look, in the middle of the frame like every other text ("the text will always be
+ * centered", 2026-12-22), empty, and straight into typing on the video. Out of the mode it is the
+ * plain default title, exactly as before.
  */
 export function addTitleClip(text?: string): void {
-  if (!useSettings.getState().tiktokMode) {
+  const { tiktokMode } = useSettings.getState()
+  const { project } = useStore.getState()
+  const reel = titleLookById('tiktok-outline')
+  if (reel && isCardReel(activeSequence(project), project.assets)) {
+    const def = { ...defaultTitleDef(text ?? (tiktokMode ? '' : 'Title')), ...reel.style, ...REEL_TEXT }
+    // The cards come and go on the frame, so this does too.
+    addTitle(def, undefined, reel.durationS, 'Add title', undefined, tiktokMode)
+    return
+  }
+  if (!tiktokMode) {
     addTitle(defaultTitleDef(text ?? 'Title'), getDefaultTextAppearance() ?? undefined, DEFAULT_TITLE_S, 'Add title')
     return
   }
@@ -53,7 +69,7 @@ export function addTitleClip(text?: string): void {
     look.durationS,
     'Add title',
     undefined,
-    { centreOnSafeArea: true, typeNow: true },
+    true,
   )
 }
 
@@ -67,62 +83,47 @@ export function addTitleFromShelf(lookId: string, atS?: number): void {
   addTitle({ ...defaultTitleDef(look.text), ...look.style }, look.appearance, look.durationS, `Add ${look.name}`, atS)
 }
 
-interface TikTokPlacement {
-  /** Move the title to the middle of TikTok's safe area (the frame minus the app's buttons and caption). */
-  centreOnSafeArea: boolean
-  /** Go straight into typing on the video. */
-  typeNow: boolean
-}
-
+/** `typeNow`: straight into typing on the video (TikTok text mode). */
 function addTitle(
   def: TitleDef,
   appearance: AppearanceSpec | undefined,
   durationS: number,
   label: string,
   atS?: number,
-  tiktok?: TikTokPlacement,
+  typeNow = false,
 ): void {
   const s = useStore.getState()
   const seq = activeSequence(s.project)
+  const reel = isCardReel(seq, s.project.assets)
   const target = titleTargetTrack(seq.tracks)
-  if (!target) {
+  if (!target && !reel) {
     useToasts.getState().show('No unlocked video track for the title', 'danger')
     return
   }
   const wantS = atS ?? s.ui.playheadS
   let clip = newTitleClip(def, wantS, durationS)
-  if (tiktok?.centreOnSafeArea) {
-    // A title sits on the frame's middle, so its framing offset is how far the safe area's middle
-    // is from it. Set before the entrance is compiled, which is relative to this base.
-    const safe = safeRect(seq.width, seq.height, 'tiktok')
-    clip = {
-      ...clip,
-      transform: {
-        ...clip.transform,
-        x: safe.x + safe.w / 2 - seq.width / 2,
-        y: safe.y + safe.h / 2 - seq.height / 2,
-      },
-    }
-  }
   // New titles inherit the saved default entrance/exit, so a chosen "how it
   // appears" applies every time (compiled to keyframes up front).
   if (appearance && !isEmptyAppearance(appearance)) clip = applyAppearanceToClip(clip, appearance, seq.width, seq.height)
-  updateActiveSequence(label, (sq) => {
-    const track = sq.tracks.find((t) => t.id === target.id)
-    if (!track) return sq
-    const startS = resolveStart(track, wantS, clipDurationS(clip))
+  updateActiveSequence(label, (from) => {
+    // The cards of a gym reel fill their line from end to end, so its texts get a line above.
+    const line = reel ? lineForNewText(from, wantS, clipDurationS(clip)) : { seq: from, trackId: target!.id }
+    const sq = line.seq
+    const track = sq.tracks.find((t) => t.id === line.trackId)
+    if (!track) return from
+    const startS = reel ? Math.max(0, wantS) : resolveStart(track, wantS, clipDurationS(clip))
     const placed: Clip = { ...clip, startS }
     const tracks = sq.tracks.map((t) =>
       t.id === track.id
         ? { ...t, clips: [...t.clips, placed].sort((a, b) => a.startS - b.startS) }
         : t,
     )
-    return recomputeDuration({ ...sq, tracks })
+    return withClipBehindNewText(recomputeDuration({ ...sq, tracks }), s.project.assets, clip.id)
   })
   s.setUI({ selection: [clip.id] })
   // Not while the video plays: the field only shows on a paused picture.
   // Marked FRESH: typing that ends with it still empty takes it away again (dropEmptyFreshTitle).
-  if (tiktok?.typeNow && !s.ui.playing) startTextEdit(clip.id, true)
+  if (typeNow && !s.ui.playing) startTextEdit(clip.id, true)
 }
 
 function findClip(clipId: string): Clip | undefined {
@@ -139,7 +140,8 @@ function findClip(clipId: string): Clip | undefined {
  * If nothing has been done since the title was added, the add itself is taken back out of the
  * history (undo, then the redo it leaves is dropped), so no pointless step remains. If he typed
  * and deleted, or styled it, that work is real history, so the removal is one 'Delete clip' step
- * that undo brings back.
+ * that undo brings back. What the add laid with the title (the clip behind it in a gym reel, its
+ * sound, a line of its own) goes with it, or the reel would end on footage with no text.
  */
 export function dropEmptyFreshTitle(clipId: string): void {
   const s = useStore.getState()
@@ -152,9 +154,20 @@ export function dropEmptyFreshTitle(clipId: string): void {
     useStore.setState((st) => ({ history: { ...st.history, redo: [] } }))
     return
   }
-  updateActiveSequence('Delete clip', (sq) =>
-    recomputeDuration({ ...sq, tracks: sq.tracks.map((t) => ({ ...t, clips: t.clips.filter((c) => c.id !== clipId) })) }),
-  )
+  const clipsOf = (p: Project): Map<string, Clip> => new Map(activeSequence(p).tracks.flatMap((t) => t.clips.map((c) => [c.id, c])))
+  const add = [...s.history.undo].reverse().find((c) => c.label === 'Add title' && clipsOf(c.after).has(clipId) && !clipsOf(c.before).has(clipId))
+  const was = add ? clipsOf(add.before) : null
+  const made = add ? clipsOf(add.after) : new Map<string, Clip>()
+  const lines = add ? new Set(activeSequence(add.before).tracks.map((t) => t.id)) : null
+  updateActiveSequence('Delete clip', (sq) => {
+    const back = (c: Clip): Clip[] => {
+      if (c.id === clipId || (was && made.has(c.id) && !was.has(c.id))) return []
+      // The last clip, run on under the title and not touched since: back to its own end.
+      return was && made.get(c.id) === c ? [was.get(c.id)!] : [c]
+    }
+    const tracks = sq.tracks.map((t) => ({ ...t, clips: t.clips.flatMap(back) }))
+    return recomputeDuration({ ...sq, tracks: tracks.filter((t) => t.clips.length > 0 || !lines || lines.has(t.id)) })
+  })
   const sel = useStore.getState().ui.selection
   if (sel.includes(clipId)) useStore.getState().setUI({ selection: sel.filter((id) => id !== clipId) })
 }
@@ -190,8 +203,8 @@ function alignShiftFor(clip: Clip, align: TitleDef['align'], seq: { width: numbe
 /**
  * The TikTok bar's align button. In TikTok text mode the title is also moved sideways, in the
  * SAME edit (one undo step), so its drawn box stays inside the safe area with a side margin: left
- * at the safe left, right at the safe right (clear of TikTok's Buttons column), centre on the safe
- * centre. Its height is not changed. With the mode off it is just the alignment.
+ * at the safe left, right at the safe right (clear of TikTok's Buttons column), centre on the
+ * frame's middle. Its height is not changed. With the mode off it is just the alignment.
  */
 export function setTitleAlign(clipId: string, align: TitleDef['align']): void {
   const clip = findClip(clipId)

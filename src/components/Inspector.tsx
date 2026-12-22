@@ -5,7 +5,7 @@ import { isCleaningNoise, onCleaningNoise } from '../engine/denoise'
 import { isChannelAnimated, resolveChannel } from '../engine/effects/channels'
 import { clipDurationS, clipEndS, moveGroup } from '../engine/timeline'
 import { formatTimecode, parseTimecode, quantizeToFrame } from '../engine/timecode'
-import { activeSequence, isTitleClip, type Clip, type MediaAsset, type Track } from '../engine/types'
+import { activeSequence, isTitleClip, type Clip, type MediaAsset, type Sequence, type Track } from '../engine/types'
 import {
   setChannel,
   setClipDenoise,
@@ -16,6 +16,7 @@ import {
 } from '../state/clipEdits'
 import { updateActiveSequence, useStore } from '../state/store'
 import { IconButton } from '../ui/Button'
+import { ClipBehindText } from './ClipBehindText'
 import { EffectControls, PropRow, ScrubField, SectionLabel, type Spec } from './EffectControls'
 import { useEffectDrop } from './effectDrop'
 import { MultiInspector, type SelectedClip } from './MultiInspector'
@@ -321,6 +322,7 @@ function EditableTimecodeRow({
 
 function ClipPanel({
   clip,
+  seq,
   fps,
   playheadS,
   showAudio,
@@ -329,6 +331,7 @@ function ClipPanel({
   trackId,
 }: {
   clip: Clip
+  seq: Sequence
   fps: number
   playheadS: number
   showAudio: boolean
@@ -354,6 +357,9 @@ function ClipPanel({
           <div className="h-px bg-border" />
         </>
       )}
+
+      {/* A text of a reel decides which clip plays behind it (his ask, 2026-12-22). */}
+      {!audioFirst && <ClipBehindText clip={clip} seq={seq} />}
 
       {/* A SOUND clip is about its sound: Audio leads even the effects. */}
       {audioFirst && showAudio && (
@@ -524,6 +530,7 @@ export function Inspector({ width }: { width: number }) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <ClipPanel
             clip={selected}
+            seq={seq}
             fps={seq.fps}
             playheadS={playheadS}
             showAudio={showAudio}

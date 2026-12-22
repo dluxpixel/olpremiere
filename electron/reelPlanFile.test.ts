@@ -339,6 +339,48 @@ describe('the gym reel: a clip he picks, and overlay cards', () => {
     expect(Buffer.from(await readReelClip('clip', 0, 11)).toString()).toBe('picked clip')
   })
 
+  it('a reel with texts takes several videos from the dialog, in name order, one for each text at most', async () => {
+    const card = (n: number) => ({ path: real(`card${n}.png`), at: n * 4, dur: 4 })
+    const ten = real('IMG_10.MOV', 'ten')
+    const nine = real('IMG_9.MOV', 'nine')
+    const eleven = real('IMG_11.MOV', 'eleven')
+    h.answer = { canceled: false, filePaths: [gymPlan([card(0), card(1)])] }
+    h.then = [{ canceled: false, filePaths: [ten, eleven, nine] }]
+    const r = await importReelPlan(null)
+    const ask = h.asked[1] as { title: string; properties: string[] }
+    expect(ask.title).toBe('Pick the videos for this reel, one or more')
+    expect(ask.properties).toContain('multiSelections')
+    expect(r.status).toBe('plan')
+    if (r.status !== 'plan') return
+    expect(r.plan.clips).toEqual([
+      { id: 'clip', path: nine },
+      { id: 'clip-2', path: ten },
+    ])
+    expect(r.files.map((f) => [f.id, f.name, f.chosen])).toEqual([
+      ['clip', 'IMG_9.MOV', true],
+      ['clip-2', 'IMG_10.MOV', true],
+    ])
+    expect(r.unused).toEqual(['IMG_11.MOV'])
+    // Main hands them over; which text each plays behind is the page's work.
+    expect(r.plan.timeline).toEqual([{ clip: 'clip', src_in: 0, src_out: 33, at: 0 }])
+    expect(Buffer.from(await readReelClip('clip-2', 0, 3)).toString()).toBe('ten')
+    await expect(readReelClip('clip-3', 0, 1)).rejects.toThrow(/Refused/)
+  })
+
+  it('a reel dropped with several videos takes them all, and refuses the whole reel when one is gone', async () => {
+    const cards = [0, 1, 2, 3].map((n) => ({ path: real(`card${n}.png`), at: n * 4, dur: 4 }))
+    const plan = gymPlan(cards)
+    const three = [real('c.mp4'), real('a.mp4'), real('b.mp4')]
+    const r = await importReelPlanDropped([plan, ...three])
+    expect(r.status === 'plan' && r.plan.clips.map((c) => path.basename(c.path))).toEqual(['a.mp4', 'b.mp4', 'c.mp4'])
+    expect(r.status === 'plan' && r.unused).toBeUndefined()
+    // Dropped alone it waits for one video, and the next drop may bring several.
+    expect(await importReelPlanDropped([plan])).toMatchObject({ status: 'waiting', clips: 1 })
+    expect(await fillReelPlanDropped([three[0], path.join(dir, 'gone.mp4')])).toMatchObject({ status: 'refused', waiting: true })
+    const filled = await fillReelPlanDropped([three[2], three[1]])
+    expect(filled.status === 'plan' && filled.files.map((f) => f.name)).toEqual(['a.mp4', 'b.mp4'])
+  })
+
   it('a dismissed clip dialog cancels the import, and nothing can be read', async () => {
     h.answer = { canceled: false, filePaths: [gymPlan([])] }
     h.then = [{ canceled: true, filePaths: [] }]

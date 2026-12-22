@@ -10,6 +10,7 @@
 
 import type { OlApi, ReelPlanClipFile, ReelPlanImportResult } from '../../electron/ipc-types'
 import type { ReelPlan } from '../../electron/reelPlan'
+import { clipsInUse, spreadClipsByText, TEXTS_PER_CLIP } from '../engine/clipsByText'
 import { plural } from '../engine/plural'
 import { nextFreeName } from '../engine/uniqueName'
 import type { MediaAsset } from '../engine/types'
@@ -147,7 +148,8 @@ export function fillReelPlanDropped(files: File[]): Promise<void> {
  * forgotten reel. Closing it without Cancel ends the wait too, for the same reason.
  */
 function sayWaiting({ name, clips }: WaitingPlan): void {
-  const what = clips === 1 ? 'the clip' : `${clips} clips`
+  // One is enough to build it, and a gym reel takes more: they change with its texts.
+  const what = clips === 1 ? 'your clip or clips' : `${clips} clips`
   useToasts.getState().show(
     `“${name}” is ready. Drag ${what} for it onto the window`,
     'info',
@@ -198,7 +200,7 @@ async function runImport(
       show(reelPlanRefusalMessage(answer.problems), 'danger')
       return
     }
-    const { plan, files: clipList, overlays: overlayList = [], name, unused = [] } = answer
+    const { plan: asked, files: clipList, overlays: overlayList = [], name, unused = [] } = answer
     // It has its clip, so nothing is asked of him while the reel is built. The plan itself
     // is kept until it is: whatever stops the build puts the toast back up, below.
     useToasts.getState().dismissKey(WAITING_KEY)
@@ -214,7 +216,7 @@ async function runImport(
       // Unknown names only cost the plain name, never the import.
     }
     taken.add(useStore.getState().project.name)
-    const project = newReelPlanProject(plan, nextFreeName(name, taken))
+    const project = newReelPlanProject(asked, nextFreeName(name, taken))
     previousId = useStore.getState().project.id
     if ((await switchTo(project)) !== 'ok') return
     createdId = project.id
@@ -250,6 +252,9 @@ async function runImport(
     })
     const overlays = overlayList.map((_, i) => live.assets[ids[clipList.length + i]])
     const loopClips = new Set(clipList.filter((f) => f.chosen).map((f) => f.id))
+    // Several clips follow the texts, a new one every two texts. Only now: how long each one
+    // is shows what is left of it when it comes back.
+    const plan = spreadClipsByText(asked, Object.fromEntries(clipList.map((f) => [f.id, assets[f.id]?.durationS ?? 0])))
     const warnings: string[] = []
     useStore.getState().dispatch('Import reel plan', (p) => {
       const built = applyReelPlanToProject(p, plan, assets, { overlays, loopClips })
@@ -262,7 +267,9 @@ async function runImport(
     // Written the app's normal way (the database and the project file), now.
     if (!(await flushOutgoing(true))) return
     createdId = null
-    describeResult(plan, project.name, warnings, unused)
+    const onIt = new Set(plan.timeline.map((s) => s.clip))
+    const spare = clipList.filter((f) => !onIt.has(f.id)).map((f) => f.name)
+    describeResult(plan, plan !== asked, project.name, warnings, unused, spare)
   } catch (err) {
     console.error('OL Premiere: the reel plan could not be imported', err)
     const gone = createdId === null ? 'gone' : await discardHalfBuilt(createdId, previousId)
@@ -281,15 +288,32 @@ function sayOtherPlans(n: number): void {
   useToasts.getState().show(`Only the first reel in that drop was read. ${rest}`, 'info', undefined, { durationMs: LONG_MS })
 }
 
+/** The first few names, and how many more there are. */
+function fewNames(names: readonly string[]): string {
+  const more = names.length - UNUSED_SHOWN
+  return names.slice(0, UNUSED_SHOWN).join(', ') + (more > 0 ? ` and ${more} more` : '')
+}
+
 /** The dropped videos the plan had no place for, in words. Empty when there are none. */
 function unusedWords(unused: readonly string[]): string {
   if (unused.length === 0) return ''
-  const more = unused.length - UNUSED_SHOWN
-  const names = unused.slice(0, UNUSED_SHOWN).join(', ') + (more > 0 ? ` and ${more} more` : '')
-  return `${plural(unused.length, 'other video')} ${unused.length === 1 ? 'was' : 'were'} not used: ${names}`
+  return `${plural(unused.length, 'other video')} ${unused.length === 1 ? 'was' : 'were'} not used: ${fewNames(unused)}`
 }
 
-function describeResult(plan: ReelPlan, name: string, warnings: string[], unused: readonly string[]): void {
+/** The videos that came in and are behind no text yet, in words. Empty when there are none. */
+function spareWords(spare: readonly string[]): string {
+  if (spare.length === 0) return ''
+  return `${plural(spare.length, 'more video')} ${spare.length === 1 ? 'is' : 'are'} behind no text yet: ${fewNames(spare)}`
+}
+
+function describeResult(
+  plan: ReelPlan,
+  byText: boolean,
+  name: string,
+  warnings: string[],
+  unused: readonly string[],
+  spare: readonly string[],
+): void {
   const show = useToasts.getState().show
   for (const w of warnings) console.warn('OL Premiere: reel plan:', w)
   const shots = plan.timeline.length
@@ -298,12 +322,14 @@ function describeResult(plan: ReelPlan, name: string, warnings: string[], unused
   const built =
     warnings.length > 0
       ? `Built “${name}” from the reel plan. ${warnings[0]}${warnings.length > 1 ? ` And ${warnings.length - 1} more.` : ''}`
-      : `Built “${name}” from the reel plan: ${shots} ${shots === 1 ? 'shot' : 'shots'}${cardWords}`
-  const left = unusedWords(unused)
+      : byText
+        ? `Built “${name}”: ${plural(clipsInUse(plan), 'clip')}, a new one every ${TEXTS_PER_CLIP} texts. Click a text to change the clip behind it`
+        : `Built “${name}” from the reel plan: ${shots} ${shots === 1 ? 'shot' : 'shots'}${cardWords}`
+  const left = [spareWords(spare), unusedWords(unused)].filter((w) => w !== '').join('. ')
   show(
     left === '' ? built : `${built}${built.endsWith('.') ? '' : '.'} ${left}`,
     warnings.length > 0 ? 'info' : 'success',
     undefined,
-    left === '' ? undefined : { durationMs: LONG_MS },
+    left === '' && !byText ? undefined : { durationMs: LONG_MS },
   )
 }

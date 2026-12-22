@@ -49,9 +49,9 @@ function mountOverlay(): void {
   render(<MonitorTransformOverlay canvas={canvas} />)
 }
 
-function seed(over: Partial<Clip['transform']> = {}): Clip {
+function seed(over: Partial<Clip['transform']> = {}, text = 'hi'): Clip {
   const look = titleLookById('tiktok-plain')!
-  const clip = newTitleClip({ ...defaultTitleDef('hi'), ...look.style }, 0, 3)
+  const clip = newTitleClip({ ...defaultTitleDef(text), ...look.style }, 0, 3)
   clip.transform = { ...clip.transform, ...over }
   updateActiveSequence('seed', (sq) =>
     recomputeDuration({ ...sq, tracks: sq.tracks.map((t, i) => (i === 0 ? { ...t, clips: [clip] } : t)) }),
@@ -121,14 +121,25 @@ describe('with TikTok text mode on', () => {
     expect(clipOf(c.id).transform.y).toBeCloseTo(1480 - ink.bottom, 6)
   })
 
-  it('the centre sticks to the safe area centre line, not the frame centre', () => {
+  it('the centre sticks to the frame centre, not the middle of the safe area', () => {
     const c = seed()
     const ink = inkAtRest(c)
     const cx = (ink.left + ink.right) / 2
     mountOverlay()
-    // safe centre x is 475; ask for 4 short of it
-    drag(475 - 4 - cx, 0)
-    expect(clipOf(c.id).transform.x).toBeCloseTo(475 - cx, 6)
+    // the frame's centre x is 540; ask for 4 short of it
+    drag(540 - 4 - cx, 0)
+    expect(clipOf(c.id).transform.x).toBeCloseTo(540 - cx, 6)
+  })
+
+  it('a wide text goes back to the exact centre, also where its edge is near the safe edge', () => {
+    // 'hi' measures 80 px, so this one's box is 800 px: centred, its right edge is 10 px from the safe right.
+    const c = seed({ x: 60 }, 'twenty letters long!')
+    const ink = inkAtRest(c)
+    expect(ink.right - ink.left).toBeGreaterThan(760)
+    expect(ink.right - ink.left).toBeLessThan(840)
+    mountOverlay()
+    drag(-60 + 3, 0)
+    expect(clipOf(c.id).transform.x).toBeCloseTo(540 - (ink.left + ink.right) / 2, 6)
   })
 
   it('past the snap distance the drag is free', () => {

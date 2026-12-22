@@ -15,7 +15,9 @@
 // named. importReelPlanFromPath is for tests and has no channel.
 //
 // A clip whose path is "ask" is picked by him in a second dialog, a video file dialog
-// main opens itself, so the page still never names a file. Overlay PNGs the plan names
+// main opens itself, so the page still never names a file. A gym reel (one "ask" clip
+// behind the whole reel) takes several videos at once: they become its clips, in name
+// order, and the page lays them behind its texts (src/engine/clipsByText.ts). Overlay PNGs the plan names
 // are checked like clips (full path on a drive, really there, .png) and join the same
 // read list, so the page can bring them in through the app's own import.
 //
@@ -58,16 +60,16 @@ let approved = new Map<string, Approved>()
 /** He dismissed a dialog: the import stops, nothing is approved. */
 const CANCELLED = Symbol('cancelled')
 
-/** A video file he picks for a clip the plan left as "ask". Null when he dismissed it. */
-async function clipPathFromDialog(win: BrowserWindow | null, clipId: string, askedCount: number): Promise<string | null> {
+/** The video files he picks in a dialog, one or `many`. Null when he dismissed it. */
+async function clipPathsFromDialog(win: BrowserWindow | null, title: string, many: boolean): Promise<string[] | null> {
   const opts = {
-    title: askedCount > 1 ? `Pick the video for clip "${clipId}"` : 'Pick the video for this reel',
-    properties: ['openFile' as const],
+    title,
+    properties: many ? ['openFile' as const, 'multiSelections' as const] : ['openFile' as const],
     filters: [{ name: 'Video', extensions: Object.keys(CLIP_TYPES).map((e) => e.slice(1)) }],
   }
   const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
   if (res.canceled || !res.filePaths[0]) return null
-  return res.filePaths[0]
+  return many ? res.filePaths : res.filePaths.slice(0, 1)
 }
 
 const isAsk = (p: string): boolean => p.trim().toLowerCase() === REEL_PLAN_ASK
@@ -84,6 +86,18 @@ interface Waiting {
   got: string[]
 }
 
+/**
+ * How many videos a plan with one open clip takes: one for every text on screen, because a
+ * clip changes with a text. The page lays one behind every two texts and keeps the rest in
+ * the bin, to put behind any text. A plan of any other shape takes exactly the clips it asks
+ * for: 0 here.
+ */
+function openClips(plan: ReelPlan): number {
+  const [clip] = plan.clips
+  if (plan.clips.length !== 1 || !clip || !isAsk(clip.path) || plan.timeline.length !== 1) return 0
+  return Math.max(1, (plan.overlays?.length ?? 0) + plan.titles.length)
+}
+
 /** One file however its path is written: full, and in one case, as Windows sees it. */
 const pathKey = (p: string): string => path.resolve(p).toLowerCase()
 const folderKey = (p: string): string => path.dirname(pathKey(p))
@@ -91,8 +105,11 @@ const folderKey = (p: string): string => path.dirname(pathKey(p))
 /**
  * Every "ask" clip of a checked plan, filled from `source`, as a copy of the plan with
  * the paths in place. CANCELLED when he dismissed a dialog; Waiting when the drop
- * did not bring enough videos. `unused` is the dropped videos left over. A video the
+ * did not bring enough videos. `unused` is the videos left over. A video the
  * plan already names by its path is spoken for: it never fills an "ask" clip.
+ *
+ * A gym reel (openClips) takes every video he gave it, up to one for each text: the first
+ * keeps the plan's clip id, the others are added behind it as clips of their own.
  */
 async function askForClips(
   plan: ReelPlan,
@@ -104,6 +121,16 @@ async function askForClips(
   const free = source.kind === 'dropped' ? source.paths.filter((p) => !named.has(pathKey(p))) : []
   if (asked === 0) return { plan, chosen, unused: free }
   if (source.kind === 'dropped' && free.length < asked) return { waiting: asked - free.length, got: free }
+  const room = openClips(plan)
+  if (room > 0) {
+    const title = room > 1 ? 'Pick the videos for this reel, one or more' : 'Pick the video for this reel'
+    const picked = source.kind === 'dialog' ? await clipPathsFromDialog(source.win, title, room > 1) : free
+    if (picked === null) return CANCELLED
+    const his = source.kind === 'dialog' ? [...picked].sort(byName) : picked
+    const { id } = plan.clips[0]
+    const clips = his.slice(0, room).map((p, i) => ({ id: i === 0 ? id : `${id}-${i + 1}`, path: p }))
+    return { plan: { ...plan, clips }, chosen: new Set(clips.map((c) => c.id)), unused: his.slice(room) }
+  }
   const clips: ReelPlan['clips'] = []
   let next = 0
   for (const c of plan.clips) {
@@ -111,8 +138,13 @@ async function askForClips(
       clips.push(c)
       continue
     }
-    const picked = source.kind === 'dialog' ? await clipPathFromDialog(source.win, c.id, asked) : free[next++]
-    if (picked === null) return CANCELLED
+    let picked = free[next]
+    if (source.kind === 'dialog') {
+      const title = asked > 1 ? `Pick the video for clip "${c.id}"` : 'Pick the video for this reel'
+      const answer = await clipPathsFromDialog(source.win, title, false)
+      if (answer === null) return CANCELLED
+      picked = answer[0]!
+    } else next++
     chosen.add(c.id)
     clips.push({ ...c, path: picked })
   }
@@ -306,8 +338,8 @@ export async function importReelPlanFromPath(planPath: string): Promise<ReelPlan
  * makes up has no path, and the page has no other way to this channel. So the stance
  * above holds: main reads only a file HE picked, by dialog or by drag.
  *
- * The videos fill the plan's "ask" clips in name order. A plan that needs more than
- * the drop brought waits: the next drop of videos fills it (fillReelPlanDropped). A drop
+ * The videos fill the plan's "ask" clips in name order (a gym reel takes them all, one for
+ * each text at most). A plan that needs more than the drop brought waits: the next drop of videos fills it (fillReelPlanDropped). A drop
  * of several plans uses the first, and says how many it left.
  */
 export async function importReelPlanDropped(paths: unknown): Promise<ReelPlanImportResult> {

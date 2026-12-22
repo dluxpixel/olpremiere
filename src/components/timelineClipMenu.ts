@@ -31,6 +31,7 @@ import { copyClipMove, hasClipMove, pasteClipMove } from '../state/moveClipboard
 import { cutQuietParts } from '../state/silenceActions'
 import { applyCaptionStyle } from '../state/captionActions'
 import { captionLabel, captionTargets, captionTheseClips } from '../state/captionRun'
+import { assetBehindText, setClipBehindTexts, textsAmong, videosToPick } from '../state/clipBehindText'
 import { allCaptionStyles, saveCaptionStyleFromClip } from '../state/captionStyles'
 import type { useToasts } from '../state/toasts'
 import { plural } from '../engine/plural'
@@ -131,6 +132,25 @@ export function clipContextMenuItems({
   const captionEntry: MenuItem[] =
     captionCount > 0 || ownSound
       ? [{ label: captionLabel(captionCount), separator: true, onClick: () => void captionTheseClips(captionIds) }]
+      : []
+
+  // The clip behind a text of a reel (state/clipBehindText.ts), for every selected text.
+  const texts = textsAmong(seq, assets, keepSelection ? selNow : [clip.id])
+  const videos = texts.length > 0 ? videosToPick(assets) : []
+  const behind = new Set(videos.length > 0 ? texts.map((id) => assetBehindText(seq, assets, id)) : [])
+  const behindItems: MenuItem[] =
+    videos.length > 0
+      ? [
+          {
+            label: texts.length > 1 ? `Clip behind these ${texts.length} texts` : 'Clip behind this text',
+            separator: true,
+            submenu: videos.map((v) => ({
+              label: v.name,
+              checked: behind.size === 1 && behind.has(v.id),
+              onClick: () => setClipBehindTexts(texts, v.id),
+            })),
+          },
+        ]
       : []
 
   // Cut the quiet parts takes the same clips the caption item does: a dubbed
@@ -497,6 +517,7 @@ export function clipContextMenuItems({
       ...copyItems,
       { ...pasteAttributesItem, separator: true },
       pasteMoveItem,
+      ...behindItems,
       ...captionEntry,
       ...movesItems,
       ...flipItems,
@@ -532,6 +553,7 @@ export function clipContextMenuItems({
     pasteMoveItem,
     ...crossfadeItems,
     ...transitionItems,
+    ...behindItems,
     ...captionEntry,
     ...captionItems,
     ...motionItems,

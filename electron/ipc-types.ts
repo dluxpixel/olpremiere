@@ -216,7 +216,10 @@ export interface ReelPlanClipFile {
   size: number
   /** `video/mp4` and friends: the page probes a file by its type. */
   mime: string
-  /** He picked this clip himself (the plan said "ask"): it loops to fill its shot. */
+  /**
+   * He picked this clip himself (the plan said "ask"): it loops to fill its shot. A gym
+   * reel takes several such clips, and the plan that comes back names them all.
+   */
   chosen?: boolean
 }
 
@@ -236,7 +239,7 @@ export type ReelPlanImportResult =
       name: string
       files: ReelPlanClipFile[]
       overlays: ReelPlanClipFile[]
-      /** The names of dropped videos the plan had no place for. Left out when there are none. */
+      /** The names of the videos he gave that the plan had no place for. Left out when there are none. */
       unused?: string[]
       otherPlans?: number
     }

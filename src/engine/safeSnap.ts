@@ -47,14 +47,15 @@ export function safeSideMargin(frameW: number): number {
 /**
  * How far to move a title sideways, in sequence px, so that its drawn `box` (highlight padding
  * included) sits where its alignment says inside `safe`: the left edge at the safe left plus the
- * margin, the right edge at the safe right minus the margin, the centre on the safe centre.
+ * margin, the right edge at the safe right minus the margin. Centred is the middle of the FRAME,
+ * not of the safe area: his words, 2026-12-22, "the text will always be centered".
  * A box wider than the room keeps the edge its alignment names on the margin and spills on the other side.
  */
 export function alignShiftX(box: SnapBox, safe: Rect, align: 'left' | 'center' | 'right', frameW: number): number {
   const margin = safeSideMargin(frameW)
   if (align === 'left') return safe.x + margin - box.minX
   if (align === 'right') return safe.x + safe.w - margin - box.maxX
-  return safe.x + safe.w / 2 - (box.minX + box.maxX) / 2
+  return frameW / 2 - (box.minX + box.maxX) / 2
 }
 
 /** Less than this much of the box inside a region is not an overlap: an edge resting on the line is clear of it. */
@@ -85,7 +86,7 @@ export interface SafeSnapResult {
 
 /**
  * The line, among `lines`, that `at` is nearest, within `dist`; the pull needed to land on it.
- * Ties go to the earlier line, so the centre line wins over an edge.
+ * Ties go to the earlier line.
  */
 function pull(at: number[], lines: number[], dist: number): { delta: number; line: number } | null {
   let best: { delta: number; line: number } | null = null
@@ -98,8 +99,9 @@ function pull(at: number[], lines: number[], dist: number): { delta: number; lin
 
 /**
  * Pull a box that is being moved onto the safe area's lines: an edge of the box that comes within
- * `snapDist` of a safe edge sticks to it, and the box's centre sticks to the safe area's centre
- * lines. `box` is where the box is BEFORE the move, `dx`/`dy` the move the pointer asked for, and
+ * `snapDist` of a safe edge sticks to it. The safe area has no centre line: a text is centred on
+ * the frame, and the frame's own snapping (snapTransform.ts) holds it there.
+ * `box` is where the box is BEFORE the move, `dx`/`dy` the move the pointer asked for, and
  * `regions` (the app's guides, null where they do not apply) says what the box overlaps after it.
  */
 export function safeSnap(
@@ -114,7 +116,7 @@ export function safeSnap(
   const axis = (min: number, max: number, move: number, from: number, size: number) => {
     const a = min + move
     const b = max + move
-    const hit = dist > 0 ? pull([(a + b) / 2, a, b], [from + size / 2, from, from + size], dist) : null
+    const hit = dist > 0 ? pull([a, b], [from, from + size], dist) : null
     return { move: hit ? move + hit.delta : move, guide: hit ? hit.line : null }
   }
   const x = axis(box.minX, box.maxX, dx, safe.x, safe.w)

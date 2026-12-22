@@ -367,6 +367,74 @@ describe('a reel plan that finishes', () => {
     ])
   })
 
+  it('several clips: a new one every two texts, cut on the text, and he is told he can change them', async () => {
+    const answer = gymAnswer()
+    if (answer.status !== 'plan') throw new Error('fixture')
+    const at = [0, 4, 6.5, 15, 20.5]
+    answer.plan.clips = ['clip', 'clip-2', 'clip-3'].map((id) => ({ id, path: `D:/${id}.MOV` }))
+    answer.plan.overlays = at.map((t, i) => ({ path: `D:/cards/card${i + 1}.png`, at: t, dur: (at[i + 1] ?? 33) - t }))
+    answer.files = answer.plan.clips.map((c) => ({ id: c.id, name: `${c.id}.MOV`, size: 10, mime: 'video/quicktime', chosen: true }))
+    answer.overlays = at.map((_, i) => ({ id: `overlay-${i}`, name: `card${i + 1}.png`, size: 10, mime: 'image/png' }))
+    shell(async () => answer)
+    h.importFiles.mockImplementation(async (files) => {
+      const live = useStore.getState().project
+      const made = files.map((f, i): MediaAsset => {
+        const still = f.type.startsWith('image/')
+        return { id: `a${i}`, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/a${i}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
+      })
+      useStore.setState({ project: { ...live, assets: { ...live.assets, ...Object.fromEntries(made.map((a) => [a.id, a])) } } })
+      return made.map((a) => a.id)
+    })
+
+    await importReelPlan()
+
+    const p = useStore.getState().project
+    const seq = p.sequences[p.activeSequenceId]
+    const v1 = seq.tracks.filter((t) => t.kind === 'video')[0]
+    const a1 = seq.tracks.filter((t) => t.kind === 'audio')[0]
+    const laid = v1.clips.map((c) => [c.assetId, +c.startS.toFixed(3), +(c.outS - c.inS).toFixed(3)])
+    expect(laid).toEqual([
+      ['a0', 0, 6.5],
+      ['a1', 6.5, 14],
+      ['a2', 20.5, 12.5],
+    ])
+    expect(a1.clips.map((c) => c.linkId)).toEqual(v1.clips.map((c) => c.linkId))
+    expect(seq.durationS).toBeCloseTo(33, 6)
+    expect(toasts.at(-1)).toMatchObject({
+      kind: 'success',
+      message: 'Built “reel-plan”: 3 clips, a new one every 2 texts. Click a text to change the clip behind it',
+    })
+  })
+
+  it('more clips than the texts need: they come in too, and he is told which are behind no text', async () => {
+    const answer = gymAnswer()
+    if (answer.status !== 'plan') throw new Error('fixture')
+    const at = [0, 4, 6.5, 15, 20.5]
+    answer.plan.clips = ['clip', 'clip-2', 'clip-3', 'clip-4', 'clip-5'].map((id) => ({ id, path: `D:/${id}.MOV` }))
+    answer.plan.overlays = at.map((t, i) => ({ path: `D:/cards/card${i + 1}.png`, at: t, dur: (at[i + 1] ?? 33) - t }))
+    answer.files = answer.plan.clips.map((c) => ({ id: c.id, name: `${c.id}.MOV`, size: 10, mime: 'video/quicktime', chosen: true }))
+    answer.overlays = at.map((_, i) => ({ id: `overlay-${i}`, name: `card${i + 1}.png`, size: 10, mime: 'image/png' }))
+    shell(async () => answer)
+    h.importFiles.mockImplementation(async (files) => {
+      const live = useStore.getState().project
+      const made = files.map((f, i): MediaAsset => {
+        const still = f.type.startsWith('image/')
+        return { id: `a${i}`, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/a${i}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
+      })
+      useStore.setState({ project: { ...live, assets: { ...live.assets, ...Object.fromEntries(made.map((a) => [a.id, a])) } } })
+      return made.map((a) => a.id)
+    })
+
+    await importReelPlan()
+
+    expect(Object.values(useStore.getState().project.assets).filter((x) => x.kind === 'video')).toHaveLength(5)
+    expect(toasts.at(-1)).toMatchObject({
+      kind: 'success',
+      message:
+        'Built “reel-plan”: 3 clips, a new one every 2 texts. Click a text to change the clip behind it. 2 more videos are behind no text yet: clip-4.MOV, clip-5.MOV',
+    })
+  })
+
   it('a save that fails after the build: the built edit stays open, nothing deleted, no "built" toast', async () => {
     shell()
     h.importFiles.mockImplementation(async (files) => {
@@ -459,7 +527,7 @@ describe('a reel plan dragged onto the window', () => {
     expect(reelPlanIsWaiting()).toBe(true)
     expect(everywhere()).toEqual([before.id])
     expect(toasts).toHaveLength(1)
-    expect(toasts[0].message).toBe('“reel-plan” is ready. Drag the clip for it onto the window')
+    expect(toasts[0].message).toBe('“reel-plan” is ready. Drag your clip or clips for it onto the window')
     expect(toasts[0].action).toMatchObject({ label: 'Cancel' })
 
     // The clip he drags in next builds the reel.
@@ -510,7 +578,7 @@ describe('a reel plan dragged onto the window', () => {
     expect(api.reelPlanCancelWait).not.toHaveBeenCalled()
     // Why it did not go, and that it still waits.
     expect(toasts.some((t) => /still coming into this edit/.test(t.message))).toBe(true)
-    expect(up.get(WAIT)?.message).toBe('“reel-plan” is ready. Drag the clip for it onto the window')
+    expect(up.get(WAIT)?.message).toBe('“reel-plan” is ready. Drag your clip or clips for it onto the window')
 
     useImportProgress.setState({ total: 0, done: 0, name: '', step: '', frac: 0 })
     bringIn(3)
@@ -587,7 +655,7 @@ describe('a reel plan dragged onto the window', () => {
     await importReelPlanDropped([planFile()])
     expect(toasts.map((t) => t.message)).toEqual([
       'Only the first reel in that drop was read. The other one was not, so drop it on its own',
-      '“reel-plan” is ready. Drag the clip for it onto the window',
+      '“reel-plan” is ready. Drag your clip or clips for it onto the window',
     ])
   })
 

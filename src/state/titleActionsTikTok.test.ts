@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
 //
-// A new title in TikTok text mode: the TikTok look, at the middle of the SAFE area, and straight
+// A new title in TikTok text mode: the TikTok look, in the middle of the frame, and straight
 // into typing on the video. Out of the mode it is exactly what it always was.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./toasts', () => ({ useToasts: { getState: () => ({ show: () => {} }) } }))
 
-import { appGuideRegions } from '../engine/appGuides'
 import { titleInkBoxUV } from '../engine/render/titleRaster'
 import { activeSequence, defaultTitleDef, newProject, type Clip } from '../engine/types'
 import { useTextEdit, endTextEdit, startTextEdit } from '../components/MonitorTextEdit'
+import { makeAsset, makeClip, makeSeq, makeTrack } from '../components/timelineTestFixtures'
 import { setTiktokMode } from './settings'
 import { useStore } from './store'
 import { titleLookById } from './titleShelf'
@@ -42,19 +42,13 @@ describe('a new title with TikTok text mode on', () => {
     expect(t.lineBox).toBeUndefined()
   })
 
-  it('sits at the centre of the safe area, not the frame centre', () => {
+  it('sits in the middle of the frame, not of the safe area ("the text will always be centered")', () => {
     setTiktokMode(true)
     addTitleClip()
     const c = titles()[0]!
-    const r = appGuideRegions(1080, 1920, 'tiktok')!
-    const top = r.find((x) => x.key === 'top')!.h
-    const bottom = r.find((x) => x.key === 'bottom')!.h
-    const right = r.find((x) => x.key === 'right')!.w
-    // safe x 0..950, y 150..1480: centre (475, 815), against the frame's (540, 960)
-    expect(c.transform.x).toBe((1080 - right) / 2 - 540)
-    expect(c.transform.y).toBe((top + (1920 - bottom)) / 2 - 960)
-    expect(c.transform.x).toBe(-65)
-    expect(c.transform.y).toBe(-145)
+    expect([c.transform.x, c.transform.y]).toEqual([0, 0])
+    expect([c.title!.align, c.title!.vAlign]).toEqual(['center', 'middle'])
+    expect([c.title!.offsetXPx, c.title!.offsetYPx]).toEqual([0, 0])
   })
 
   it('starts empty, is selected, and goes straight into typing on the video', () => {
@@ -151,11 +145,11 @@ describe('setTitleAlign in TikTok text mode', () => {
     const now = current(c.id)
     expect(now.title!.align).toBe('left')
     expect(drawn(now).left).toBeCloseTo(MARGIN, 6)
-    expect(now.transform.y).toBe(-145)
+    expect(now.transform.y).toBe(0)
     expect(useStore.getState().history.undo.length).toBe(steps + 1)
     useStore.getState().undo()
     expect(current(c.id).title!.align).toBe('center')
-    expect(current(c.id).transform.x).toBe(-65)
+    expect(current(c.id).transform.x).toBe(0)
   })
 
   it('right puts the drawn box on the safe right minus the margin, clear of the Buttons column', () => {
@@ -164,12 +158,12 @@ describe('setTitleAlign in TikTok text mode', () => {
     expect(drawn(current(c.id)).right).toBeCloseTo(950 - MARGIN, 6)
   })
 
-  it('centre puts it back at the middle of the safe area', () => {
+  it('centre puts it back in the middle of the frame', () => {
     const c = typed()
     setTitleAlign(c.id, 'left')
     setTitleAlign(c.id, 'center')
     const d = drawn(current(c.id))
-    expect((d.left + d.right) / 2).toBeCloseTo(475, 6)
+    expect((d.left + d.right) / 2).toBeCloseTo(540, 6)
   })
 
   it('counts the highlight padding in the box, so the highlight itself clears the margin', () => {
@@ -209,7 +203,7 @@ describe('setTitleAlign in TikTok text mode', () => {
     const c = titles()[0]!
     setTitleAlign(c.id, 'left')
     expect(current(c.id).title!.align).toBe('left')
-    expect(current(c.id).transform.x).toBe(-65)
+    expect(current(c.id).transform.x).toBe(0)
   })
 
   it('with the mode off it is just the alignment', () => {
@@ -217,7 +211,7 @@ describe('setTitleAlign in TikTok text mode', () => {
     setTiktokMode(false)
     setTitleAlign(c.id, 'left')
     expect(current(c.id).title!.align).toBe('left')
-    expect(current(c.id).transform.x).toBe(-65)
+    expect(current(c.id).transform.x).toBe(0)
   })
 })
 
@@ -257,6 +251,34 @@ describe('a title started by the mode that is left empty', () => {
     expect(stepsOf().undo[stepsOf().undo.length - 1]!.label).toBe('Delete clip')
     useStore.getState().undo()
     expect(titles().length).toBe(1)
+  })
+
+  it('in a gym reel the clip that came with it goes too, and the last clip is as long as it was', () => {
+    setTiktokMode(true)
+    const video = (id: string) => makeAsset({ id, durationS: 60, width: 1080, height: 1920, hasAudio: true })
+    const assets = { a: video('a'), b: video('b'), card: makeAsset({ id: 'card', kind: 'image', durationS: 0, width: 1080, height: 1920, hasAudio: false }) }
+    const shot = { assetId: 'a', startS: 0, inS: 0, outS: 20, linkId: 'L' }
+    const cards = [0, 5, 10, 15].map((startS) => makeClip({ assetId: 'card', startS, outS: 5 }))
+    const p = useStore.getState().project
+    const reel = {
+      ...makeSeq([makeTrack({ clips: [makeClip(shot)] }), makeTrack({ name: 'V2', clips: cards }), makeTrack({ kind: 'audio', name: 'A1', clips: [makeClip(shot)] })], { width: 1080, height: 1920 }),
+      id: p.activeSequenceId,
+    }
+    const lines = () => activeSequence(useStore.getState().project).tracks.map((t) => t.clips.map((c) => [c.assetId, c.startS, c.outS]))
+    // At the end, a moment after it, and over the last card.
+    for (const playheadS of [20, 20.5, 18]) {
+      useStore.getState().setProject({ ...p, assets, sequences: { [p.activeSequenceId]: reel } })
+      const before = lines()
+      useStore.getState().setUI({ selection: [], playheadS, playing: false })
+      addTitleClip()
+      const id = titles()[0]!.id
+      expect(lines()).not.toEqual(before)
+      updateTitle(id, { text: 'h' }, 'text')
+      updateTitle(id, { text: '' }, 'text')
+      endTextEdit()
+      expect(lines()).toEqual(before)
+      expect(activeSequence(useStore.getState().project).durationS).toBe(20)
+    }
   })
 
   it('stays when there are words in it', () => {

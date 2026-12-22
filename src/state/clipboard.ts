@@ -19,6 +19,7 @@ import {
 import { quantizeToFrame } from '../engine/timecode'
 import { plural } from '../engine/plural'
 import { activeSequence, type Id, type MediaAsset, type Project, type Sequence, type Track } from '../engine/types'
+import { withClipsBehindNewTexts } from './clipBehindText'
 import { PAIR_LOCKED_MESSAGE } from './clipEdits'
 import { useContextMenu } from './contextMenu'
 import { clickedPasteTrack, selectPasted } from './pasteTarget'
@@ -302,7 +303,7 @@ function pasteClipboard(atS: number, target?: { trackIndex: number }): void {
     blocked = r.blockedByLock
     result = r
     if (r.seq === seq) return p
-    return { ...p, assets, sequences: { ...p.sequences, [seq.id]: r.seq } }
+    return { ...p, assets, sequences: { ...p.sequences, [seq.id]: withClipsBehindNewTexts(seq, r.seq, assets, r.newIds) } }
   })
   if (pastedIds.length > 0) selectPasted(pastedIds)
   if (stranded > 0) sayStranded()
@@ -339,7 +340,7 @@ export function duplicateSelection(): void {
     newIds = r.newIds
     blocked = r.blockedByLock
     result = r
-    return r.seq
+    return withClipsBehindNewTexts(sq, r.seq, s.project.assets, r.newIds)
   })
   if (newIds.length > 0) s.setUI({ selection: newIds })
   // Nothing lands on another line without a word, as for a paste.
