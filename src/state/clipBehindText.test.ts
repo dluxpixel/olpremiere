@@ -577,17 +577,17 @@ describe('from the inspector and the menu', () => {
     updateTitle(t().id, { text: long }, 'text')
     expect(size()).toBe(56)
     updateTitle(t().id, { text: 'one' }, 'text')
-    expect(size()).toBe(82)
-    setTitlesFontSize([t().id], 70)
+    expect(size()).toBe(76)
+    setTitlesFontSize([t().id], 66)
     for (const words of ['rep '.repeat(10), long, 'one']) updateTitle(t().id, { text: words }, 'text')
-    expect(size()).toBe(70)
+    expect(size()).toBe(66)
   })
 
   it('the T key adds a text like the cards, in the middle, with the next clip behind it, in one step', () => {
     useStore.getState().setUI({ playheadS: 24 })
     addTitleClip('one more thing')
     const t = videoTracks(now())[1]!.clips.at(-1)!
-    expect(t.title).toMatchObject({ text: 'one more thing', fontSizePx: 82, align: 'center', vAlign: 'middle', outline: { widthPx: 8 } })
+    expect(t.title).toMatchObject({ text: 'one more thing', fontSizePx: 76, align: 'center', vAlign: 'middle', outline: { widthPx: 8 } })
     expect(t.title!.fontFamily).toContain('TikTok Sans')
     expect([t.transform.x, t.transform.y, t.title!.offsetXPx, t.title!.offsetYPx]).toEqual([0, 0, 0, 0])
     expect(v1(now()).at(-1)!.slice(0, 2)).toEqual(['c', 24])

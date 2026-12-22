@@ -1,14 +1,15 @@
 // What a text he adds wears in a gym reel, so it sits between the reel's own cards as one of them:
 // a short text is big, a long one small, each with the line width and the edge the cards have. The
-// steps are the gym reel maker's own (its rules.py, 2026-12-22, measured there on real reels).
+// steps are the gym reel maker's own (its rules.py, 2026-12-22, a little smaller than its first ones
+// after his "Text might be a little too big on some").
 
 import type { TitleDef } from './types'
 
 /** Up to `words` words: the letter size and the width the lines wrap at, in px of the 1080 wide frame. */
 const STEPS = [
-  { words: 8, sizePx: 82, wrapPx: 780 },
-  { words: 14, sizePx: 70, wrapPx: 760 },
-  { words: 22, sizePx: 62, wrapPx: 740 },
+  { words: 8, sizePx: 76, wrapPx: 724 },
+  { words: 14, sizePx: 66, wrapPx: 716 },
+  { words: 22, sizePx: 60, wrapPx: 716 },
   { words: Infinity, sizePx: 56, wrapPx: 700 },
 ] as const
 
