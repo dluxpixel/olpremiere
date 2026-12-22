@@ -672,6 +672,18 @@ export interface TitleLineBox {
   radiusEm: number
 }
 
+/** How a text in a gym reel keeps to the reel's own cards. */
+export interface TitleReelFit {
+  /** The width its lines wrap at, in em of the letter size, so it grows with the letters. */
+  wrapEm: number
+  /**
+   * The size and the edge its number of words last gave it. While the text still wears them they
+   * follow the words; once he sets his own, the two differ and his stay. Absent = his own.
+   */
+  sizePx?: number
+  edgePx?: number
+}
+
 /** A word he leaned on (`emphasis`) pops a third further than the others: 1 + (peak - 1) * this. */
 export const POP_EMPHASIS_BOOST = 4 / 3
 
@@ -706,6 +718,8 @@ export interface TitleDef {
    * always did. Written back as `undefined` when switched off, never a stub.
    */
   lineBox?: TitleLineBox
+  /** Only on a text he added in a gym reel (engine/reelText.ts). Absent = lays out as any other text. */
+  reelFit?: TitleReelFit
   /**
    * Draw every glyph as the PER-PIXEL INVERSE of whatever is composited behind
    * it, 255 minus the backdrop, clipped to the glyph shapes. Not a colour: over

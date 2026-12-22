@@ -8,7 +8,7 @@ const toasts: string[] = []
 vi.mock('./toasts', () => ({ useToasts: { getState: () => ({ show: (m: string) => toasts.push(m) }) } }))
 
 const { assetBehindText, isCardReel, lineForNewText, putClipBehindText, reelTexts, setClipBehindTexts, videosToPick, withClipBehindNewText } = await import('./clipBehindText')
-const { addTitleClip } = await import('./titleActions')
+const { addTitleClip, setTitlesFontSize, updateTitle } = await import('./titleActions')
 const { copySelection, duplicateSelection, pasteAt } = await import('./clipboard')
 const { useStore } = await import('./store')
 
@@ -568,11 +568,26 @@ describe('from the inspector and the menu', () => {
     expect(useStore.getState().ui.playheadS).toBe(16.5)
   })
 
+  it('a T text gets smaller as he types a long one, and his own size stays', () => {
+    useStore.getState().setUI({ playheadS: 24 })
+    addTitleClip('one')
+    const t = () => videoTracks(now())[1]!.clips.at(-1)!
+    const size = () => t().title!.fontSizePx
+    const long = 'rep '.repeat(30)
+    updateTitle(t().id, { text: long }, 'text')
+    expect(size()).toBe(56)
+    updateTitle(t().id, { text: 'one' }, 'text')
+    expect(size()).toBe(82)
+    setTitlesFontSize([t().id], 70)
+    for (const words of ['rep '.repeat(10), long, 'one']) updateTitle(t().id, { text: words }, 'text')
+    expect(size()).toBe(70)
+  })
+
   it('the T key adds a text like the cards, in the middle, with the next clip behind it, in one step', () => {
     useStore.getState().setUI({ playheadS: 24 })
     addTitleClip('one more thing')
     const t = videoTracks(now())[1]!.clips.at(-1)!
-    expect(t.title).toMatchObject({ text: 'one more thing', fontSizePx: 56, align: 'center', vAlign: 'middle', outline: { widthPx: 6 } })
+    expect(t.title).toMatchObject({ text: 'one more thing', fontSizePx: 82, align: 'center', vAlign: 'middle', outline: { widthPx: 8 } })
     expect(t.title!.fontFamily).toContain('TikTok Sans')
     expect([t.transform.x, t.transform.y, t.title!.offsetXPx, t.title!.offsetYPx]).toEqual([0, 0, 0, 0])
     expect(v1(now()).at(-1)!.slice(0, 2)).toEqual(['c', 24])

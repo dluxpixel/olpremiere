@@ -8,6 +8,8 @@ import {
   colorRuns,
   inkOfIn,
   rasterizeTitle,
+  titleLayout,
+  titleWrap,
   wordBoxRect,
   wordColorsOn,
   wrapLinesWith,
@@ -712,5 +714,38 @@ describe('the order a popping word is drawn in', () => {
     expect(box).toBe(0)
     expect(calls[box]!.k).toBe(1)
     expect(calls[calls.length - 1]!.text).toBe('two')
+  })
+})
+
+describe('titleWrap, a text in a gym reel', () => {
+  const reel = (text: string, wrapEm = 8): TitleDef => ({ ...defaultTitleDef(text), fontSizePx: 50, reelFit: { wrapEm } })
+  const wrap = (text: string, wrapEm?: number) => titleWrap(measure10, reel(text, wrapEm), text, 950)
+
+  it('wraps at its own width, and every other text at the width of the frame', () => {
+    const text = 'one two three four five six seven eight nine ten'
+    expect(wrap(text).lines.length).toBeGreaterThan(1)
+    expect(titleWrap(measure10, defaultTitleDef(text), text, 950)).toEqual({ lines: [text], maxWidth: 950 })
+  })
+
+  it('pulls the lines in when one short word would stand alone at the end', () => {
+    // 400 px holds 40 characters, so "ok" would be left over.
+    expect(wrap('the last word of this one stands alone ok').lines).toEqual(['the last word of this one', 'stands alone ok'])
+  })
+
+  it('leaves lines he broke himself as he broke them', () => {
+    expect(wrap('the last word of this one stands\nok').lines).toEqual(['the last word of this one stands', 'ok'])
+  })
+
+  it('is never narrower than its longest word, which the field he types in would break', () => {
+    for (const text of ['Congratulationstoeveryonewhocame ok', `I am ${'A'.repeat(60)}`, `hi\n${'A'.repeat(60)} ok`]) {
+      const { lines, maxWidth } = wrap(text)
+      expect(maxWidth, text).toBeGreaterThanOrEqual(Math.max(...text.split(/\s/).map(measure10)))
+      expect(Math.max(...lines.map(measure10)), text).toBeLessThanOrEqual(maxWidth)
+      expect(wrapLinesWith(measure10, text, maxWidth), text).toEqual(lines)
+    }
+  })
+
+  it('has the same width when its lines were decided elsewhere, as in the preview', () => {
+    expect(titleLayout(reel(''), 1080, 1920, measure10, ['']).maxWidth).toBe(titleLayout(reel(''), 1080, 1920, measure10).maxWidth)
   })
 })

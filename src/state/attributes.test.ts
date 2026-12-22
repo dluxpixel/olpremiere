@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { reelTextStyle } from '../engine/reelText'
 import { tiktokLineBox } from '../engine/render/lineBox'
 import { recomputeDuration } from '../engine/timeline'
 import {
@@ -150,5 +151,16 @@ describe('copy / paste attributes carries the line highlight', () => {
     pasteClipAttributes([b.id])
     expect(titleAt(1).lineBox).toBeUndefined()
     expect(JSON.stringify(titleAt(1))).not.toContain('lineBox')
+  })
+
+  it('a gym reel text pastes its size with the line width and height that go with it, and the size is his from then on', () => {
+    const long = 'rep '.repeat(30)
+    const a = seedWith(0, reelTextStyle('one'))
+    const b = seedWith(6, { text: long, ...reelTextStyle(long) })
+    copyClipAttributes(a.id)
+    pasteClipAttributes([b.id])
+    const { fontSizePx, lineHeight, reelFit } = reelTextStyle('one')
+    expect(titleAt(1)).toMatchObject({ text: long, fontSizePx, lineHeight })
+    expect(titleAt(1).reelFit).toEqual({ wrapEm: reelFit.wrapEm })
   })
 })

@@ -5,6 +5,7 @@ import { isEmptyAppearance } from '../engine/anim/appearance'
 import { computeQuad, subQuad } from '../engine/render/mat'
 import { titleInkBoxUV } from '../engine/render/titleRaster'
 import type { ResolvedTransform } from '../engine/render/types'
+import { reelTextRetyped, reelTextStyle } from '../engine/reelText'
 import { alignShiftX, safeRect } from '../engine/safeSnap'
 import { boxFromQuad } from '../engine/snapTransform'
 import { lastFrameS } from '../engine/timecode'
@@ -38,12 +39,9 @@ function titleTargetTrack(tracks: Track[]): Track | undefined {
   return [...vids].reverse().find((t) => !t.locked)
 }
 
-/** What a text wears in a gym reel, so it looks like the cards beside it: their size, edge and line step. */
-const REEL_TEXT: Partial<TitleDef> = { fontSizePx: 56, lineHeight: 1.18, outline: { color: '#000000', widthPx: 6 } }
-
 /**
  * A new title at the playhead (the T key and the toolbar button). In a gym reel it is a text like
- * the reel's own cards, TikTok's font with a black edge. In TikTok text mode it is the
+ * the reel's own cards: TikTok's font with a black edge, at the size the cards give that many words. In TikTok text mode it is the
  * tiktok-plain look, in the middle of the frame like every other text ("the text will always be
  * centered", 2026-12-22), empty, and straight into typing on the video. Out of the mode it is the
  * plain default title, exactly as before.
@@ -53,7 +51,8 @@ export function addTitleClip(text?: string): void {
   const { project } = useStore.getState()
   const reel = titleLookById('tiktok-outline')
   if (reel && isCardReel(activeSequence(project), project.assets)) {
-    const def = { ...defaultTitleDef(text ?? (tiktokMode ? '' : 'Title')), ...reel.style, ...REEL_TEXT }
+    const words = text ?? (tiktokMode ? '' : 'Title')
+    const def = { ...defaultTitleDef(words), ...reel.style, ...reelTextStyle(words) }
     // The cards come and go on the frame, so this does too.
     addTitle(def, undefined, reel.durationS, 'Add title', undefined, tiktokMode)
     return
@@ -279,6 +278,8 @@ export function addAdjustmentClip(): void {
  * box, dragging a slider) so the run folds into a single undo step instead of
  * one step per keystroke. Without it a typed sentence cost thirty undo steps and
  * a couple of paragraphs pushed the whole session off the end of the history.
+ *
+ * New words in a gym reel's text bring the size the cards give that many words (reelTextRetyped).
  */
 export function updateTitle(
   clipId: string,
@@ -294,7 +295,9 @@ export function updateTitle(
           ? {
               ...t,
               clips: t.clips.map((c) =>
-                c.id === clipId && c.title ? { ...c, title: { ...c.title, ...patch } } : c,
+                c.id === clipId && c.title
+                  ? { ...c, title: { ...c.title, ...(patch.text === undefined ? {} : reelTextRetyped(c.title, patch.text)), ...patch } }
+                  : c,
               ),
             }
           : t,

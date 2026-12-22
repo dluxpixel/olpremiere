@@ -69,6 +69,9 @@ export function copyClipAttributes(clipId?: string): void {
           box: t.box,
           // The TikTok line highlight: undefined when the source has none, so a paste clears the target's.
           lineBox: t.lineBox,
+          // A gym reel text's line width and line height go along. The size is his now, so it no longer follows the words.
+          reelFit: t.reelFit && { wrapEm: t.reelFit.wrapEm },
+          ...(t.reelFit ? { lineHeight: t.lineHeight } : {}),
           offsetXPx: t.offsetXPx,
           offsetYPx: t.offsetYPx,
         }

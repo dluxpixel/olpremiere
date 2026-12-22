@@ -104,7 +104,8 @@ export function editBoxSeq(
 ): { left: number; top: number; width: number; height: number; lineHeightPx: number } {
   if (measure) {
     const L = titleLayout(def, width, height, measure)
-    return { left: L.sidePad + def.offsetXPx, top: L.blockTop, width: L.maxWidth, height: L.blockH, lineHeightPx: L.lineHeightPx }
+    const left = def.align === 'left' ? L.anchorX : def.align === 'right' ? L.anchorX - L.maxWidth : L.anchorX - L.maxWidth / 2
+    return { left, top: L.blockTop, width: L.maxWidth, height: L.blockH, lineHeightPx: L.lineHeightPx }
   }
   const sidePad = Math.round(width * 0.06)
   const padPx = Math.round(height * 0.06)

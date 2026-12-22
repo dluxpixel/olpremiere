@@ -483,6 +483,13 @@ describe('editBoxSeq', () => {
     expect(editBoxSeq(defaultTitleDef(''), 1920, 1080, null).height).toBeCloseTo(96 * 1.2, 5)
   })
 
+  it('lies over a gym reel text on its own narrower width, in the middle or at its side', () => {
+    const def = { ...defaultTitleDef('hi'), fontSizePx: 50, reelFit: { wrapEm: 8 } }
+    expect(editBoxSeq(def, 1080, 1920, line)).toMatchObject({ left: 340, width: 400 })
+    expect(editBoxSeq({ ...def, align: 'left' }, 1080, 1920, line)).toMatchObject({ left: 65, width: 400 })
+    expect(editBoxSeq({ ...def, align: 'right' }, 1080, 1920, line)).toMatchObject({ left: 1080 - 65 - 400, width: 400 })
+  })
+
   it('follows the offsets and the vertical alignment', () => {
     const top = editBoxSeq({ ...defaultTitleDef('hi'), vAlign: 'top', offsetXPx: 30, offsetYPx: 10 }, 1920, 1080, line)
     expect(top.left).toBe(Math.round(1920 * 0.06) + 30)

@@ -78,6 +78,38 @@ export function blockLayout(opts: {
   return { firstBaselineY, blockTop, blockH }
 }
 
+/** The width a title wraps at: the room between the frame's margins, or a gym reel text's own (reelFit). */
+const wrapWidth = (def: TitleDef, availPx: number): number => (def.reelFit ? Math.min(availPx, def.reelFit.wrapEm * def.fontSizePx) : availPx)
+
+/**
+ * A title's lines and the width they were wrapped at, `availPx` being the room between the frame's
+ * margins. A gym reel's text is narrower, and a short last line pulls the others in, as the cards do
+ * it: one word alone on the last line looks broken. Lines he broke himself stay as he broke them.
+ * Its width is never under its longest word, which the field he types in would break in two.
+ */
+export function titleWrap(
+  measure: (s: string) => number,
+  def: TitleDef,
+  text: string,
+  availPx: number,
+): { lines: string[]; maxWidth: number } {
+  if (!def.reelFit) return { lines: wrapLinesWith(measure, text, availPx), maxWidth: availPx }
+  // A little room on top: the field draws at the monitor's size, where the letters are not exactly as wide.
+  const longest = 1.03 * Math.max(...text.split(/\s/).map(measure))
+  const full = Math.max(wrapWidth(def, availPx), longest)
+  let lines = wrapLinesWith(measure, text, full)
+  let maxWidth = full
+  if (text.includes('\n')) return { lines, maxWidth }
+  for (let w = full - 10; w > 0.7 * full - 10 && w >= longest && lines.length > 1; w -= 10) {
+    if (measure(lines[lines.length - 1]!) >= 0.35 * Math.max(...lines.map(measure))) break
+    const tighter = wrapLinesWith(measure, text, w)
+    if (tighter.length > lines.length) break
+    lines = tighter
+    maxWidth = w
+  }
+  return { lines, maxWidth }
+}
+
 // ---------------------------------------------------------------------------
 // Layout: where the text actually lands inside the frame.
 
@@ -120,12 +152,15 @@ export function titleLayout(
 ): TitleLayout {
   const sidePad = Math.round(width * 0.06)
   const padPx = Math.round(height * 0.06)
-  const maxWidth = Math.max(1, width - 2 * sidePad)
+  const availPx = Math.max(1, width - 2 * sidePad)
 
   const fontSizeOk = def.fontSizePx > 0
 
   const shownText = shownTextOf(def)
-  const lines = !fontSizeOk ? [''] : given ? [...given] : wrapLinesWith(measure, shownText, maxWidth)
+  const { lines, maxWidth } =
+    fontSizeOk && !given
+      ? titleWrap(measure, def, shownText, availPx)
+      : { lines: fontSizeOk && given ? [...given] : [''], maxWidth: wrapWidth(def, availPx) }
   const hasText = fontSizeOk && shownText !== '' && lines.some((l) => l !== '')
   const lineHeightPx = fontSizeOk ? def.fontSizePx * def.lineHeight : 0
 
@@ -201,8 +236,7 @@ export function titleLinesAt(
   const measure = measureFor(def)
   if (!measure) return undefined
   const seqW = seqWidth ?? Math.max(1, Math.round(width / scale))
-  const maxWidth = Math.max(1, seqW - 2 * Math.round(seqW * 0.06))
-  return wrapLinesWith(measure, shownTextOf(def), maxWidth)
+  return titleWrap(measure, def, shownTextOf(def), Math.max(1, seqW - 2 * Math.round(seqW * 0.06))).lines
 }
 
 /** Left edge of the text block for the current alignment. */
