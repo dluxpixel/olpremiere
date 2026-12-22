@@ -380,7 +380,8 @@ describe('a reel plan that finishes', () => {
       const live = useStore.getState().project
       const made = files.map((f, i): MediaAsset => {
         const still = f.type.startsWith('image/')
-        return { id: `a${i}`, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/a${i}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
+        const id = `a${Object.keys(live.assets).length + i}`
+        return { id, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/${id}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
       })
       useStore.setState({ project: { ...live, assets: { ...live.assets, ...Object.fromEntries(made.map((a) => [a.id, a])) } } })
       return made.map((a) => a.id)
@@ -392,11 +393,11 @@ describe('a reel plan that finishes', () => {
     const seq = p.sequences[p.activeSequenceId]
     const v1 = seq.tracks.filter((t) => t.kind === 'video')[0]
     const a1 = seq.tracks.filter((t) => t.kind === 'audio')[0]
-    const laid = v1.clips.map((c) => [c.assetId, +c.startS.toFixed(3), +(c.outS - c.inS).toFixed(3)])
+    const laid = v1.clips.map((c) => [p.assets[c.assetId]!.name, +c.startS.toFixed(3), +(c.outS - c.inS).toFixed(3)])
     expect(laid).toEqual([
-      ['a0', 0, 6.5],
-      ['a1', 6.5, 14],
-      ['a2', 20.5, 12.5],
+      ['clip.MOV', 0, 6.5],
+      ['clip-2.MOV', 6.5, 14],
+      ['clip-3.MOV', 20.5, 12.5],
     ])
     expect(a1.clips.map((c) => c.linkId)).toEqual(v1.clips.map((c) => c.linkId))
     expect(seq.durationS).toBeCloseTo(33, 6)
@@ -419,7 +420,8 @@ describe('a reel plan that finishes', () => {
       const live = useStore.getState().project
       const made = files.map((f, i): MediaAsset => {
         const still = f.type.startsWith('image/')
-        return { id: `a${i}`, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/a${i}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
+        const id = `a${Object.keys(live.assets).length + i}`
+        return { id, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/${id}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
       })
       useStore.setState({ project: { ...live, assets: { ...live.assets, ...Object.fromEntries(made.map((a) => [a.id, a])) } } })
       return made.map((a) => a.id)
@@ -433,6 +435,38 @@ describe('a reel plan that finishes', () => {
       message:
         'Built “reel-plan”: 3 clips, a new one every 2 texts. Click a text to change the clip behind it. 2 more videos are behind no text yet: clip-4.MOV, clip-5.MOV',
     })
+  })
+
+  it('a spare video that will not come in costs only itself: the reel is built without it', async () => {
+    const answer = gymAnswer()
+    if (answer.status !== 'plan') throw new Error('fixture')
+    const at = [0, 4, 6.5, 15, 20.5]
+    answer.plan.clips = ['clip', 'clip-2', 'clip-3', 'clip-4', 'clip-5'].map((id) => ({ id, path: `D:/${id}.MOV` }))
+    answer.plan.overlays = at.map((t, i) => ({ path: `D:/cards/card${i + 1}.png`, at: t, dur: (at[i + 1] ?? 33) - t }))
+    answer.files = answer.plan.clips.map((c) => ({ id: c.id, name: `${c.id}.MOV`, size: 10, mime: 'video/quicktime', chosen: true }))
+    answer.overlays = at.map((_, i) => ({ id: `overlay-${i}`, name: `card${i + 1}.png`, size: 10, mime: 'image/png' }))
+    shell(async () => answer)
+    h.importFiles.mockImplementation(async (files) => {
+      const live = useStore.getState().project
+      // clip-3 is damaged: importFiles says so itself and gives no id for it.
+      const good = files.filter((f) => f.name !== 'clip-3.MOV')
+      const made = good.map((f, i): MediaAsset => {
+        const still = f.type.startsWith('image/')
+        const id = `a${Object.keys(live.assets).length + i}`
+        return { id, name: f.name, kind: still ? 'image' : 'video', blobKey: `blob/${id}`, durationS: still ? 0 : 60, width: 1080, height: 1920, hasAudio: !still, hasVideo: true }
+      })
+      useStore.setState({ project: { ...live, assets: { ...live.assets, ...Object.fromEntries(made.map((a) => [a.id, a])) } } })
+      return made.map((a) => a.id)
+    })
+
+    await importReelPlan()
+
+    const p = useStore.getState().project
+    const v1 = p.sequences[p.activeSequenceId].tracks.filter((t) => t.kind === 'video')[0]
+    expect(v1.clips.map((c) => p.assets[c.assetId]!.name)).toEqual(['clip.MOV', 'clip-2.MOV', 'clip-4.MOV'])
+    expect(toasts.at(-1)?.message).toBe(
+      'Built “reel-plan”: 3 clips, a new one every 2 texts. Click a text to change the clip behind it. 1 more video is behind no text yet: clip-5.MOV',
+    )
   })
 
   it('a save that fails after the build: the built edit stays open, nothing deleted, no "built" toast', async () => {

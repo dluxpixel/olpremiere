@@ -265,8 +265,8 @@ describe('a title started by the mode that is left empty', () => {
       id: p.activeSequenceId,
     }
     const lines = () => activeSequence(useStore.getState().project).tracks.map((t) => t.clips.map((c) => [c.assetId, c.startS, c.outS]))
-    // At the end, a moment after it, and over the last card.
-    for (const playheadS of [20, 20.5, 18]) {
+    // On the last frame, at the end, a moment after it, and over the last card.
+    for (const playheadS of [20 - 1 / 30, 20, 20.5, 18]) {
       useStore.getState().setProject({ ...p, assets, sequences: { [p.activeSequenceId]: reel } })
       const before = lines()
       useStore.getState().setUI({ selection: [], playheadS, playing: false })
@@ -278,7 +278,21 @@ describe('a title started by the mode that is left empty', () => {
       endTextEdit()
       expect(lines()).toEqual(before)
       expect(activeSequence(useStore.getState().project).durationS).toBe(20)
+      // Never left standing on the black just after the end.
+      expect(useStore.getState().ui.playheadS).toBeCloseTo(playheadS === 20 ? 20 - 1 / 30 : playheadS, 6)
     }
+  })
+
+  it('leaves the playhead where it was in an edit that is no gym reel', () => {
+    addTitleClip('words')
+    endTextEdit()
+    const { durationS } = activeSequence(useStore.getState().project)
+    setTiktokMode(true)
+    useStore.getState().setUI({ playheadS: durationS })
+    addTitleClip()
+    endTextEdit()
+    expect(titles().length).toBe(1)
+    expect(useStore.getState().ui.playheadS).toBe(durationS)
   })
 
   it('stays when there are words in it', () => {

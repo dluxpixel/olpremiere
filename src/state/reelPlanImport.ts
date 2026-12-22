@@ -204,8 +204,12 @@ async function runImport(
     // It has its clip, so nothing is asked of him while the reel is built. The plan itself
     // is kept until it is: whatever stops the build puts the toast back up, below.
     useToasts.getState().dismissKey(WAITING_KEY)
-    // The clips first, then the overlay cards: one read, one import, the ids in this order.
-    const files = [...clipList, ...overlayList]
+    // What the reel cannot be built without comes first: the clips its shots name, then the
+    // overlay cards, one import, the ids in this order. The other videos he gave it come after.
+    const named = new Set(asked.timeline.map((s) => s.clip))
+    const needed = clipList.filter((f) => named.has(f.id))
+    const extra = clipList.filter((f) => !named.has(f.id))
+    const files = [...needed, ...overlayList, ...extra]
 
     // The new project first: if the open edit cannot be put away (a collab room, a save
     // that failed, media still coming in) this says so BEFORE any clip is read.
@@ -223,10 +227,19 @@ async function runImport(
 
     // Reading holds the import flag, so the edit cannot be left while its clips arrive.
     const clipFiles: File[] = []
+    const extraFiles: { id: string; file: File }[] = []
     try {
       for (const [i, f] of files.entries()) {
         useImportProgress.setState({ total: files.length, done: i, name: f.name, step: 'Reading', frac: 0 })
-        clipFiles.push(await readClipFile(api, f))
+        if (i < files.length - extra.length) clipFiles.push(await readClipFile(api, f))
+        else {
+          try {
+            extraFiles.push({ id: f.id, file: await readClipFile(api, f) })
+          } catch (err) {
+            console.error('OL Premiere: an extra video of the reel plan could not be read', err)
+            show(`“${f.name}” could not be read, so the reel is built without it`, 'danger')
+          }
+        }
       }
     } catch (err) {
       useImportProgress.setState({ total: 0, done: 0, name: '', step: '', frac: 0 })
@@ -237,20 +250,25 @@ async function runImport(
     const ids = await importFiles(clipFiles, { quiet: true })
     // The whole plan or nothing: a clip that did not come in (importFiles has said which)
     // would leave a hole in the edit, so the half built project goes.
-    if (ids.length !== files.length) {
+    if (ids.length !== clipFiles.length) {
       const gone = await discardHalfBuilt(project.id, previousId)
       createdId = null
       show(failedMessage('A clip of the reel plan could not be imported', gone), 'danger')
       return
     }
 
+    // One by one, so one that will not come in (importFiles says which) costs only itself.
+    const extraIds: [string, string | undefined][] = []
+    for (const e of extraFiles) extraIds.push([e.id, (await importFiles([e.file], { quiet: true }))[0]])
+
     const live = useStore.getState().project
     if (live.id !== project.id) throw new Error('the new project is no longer the open edit')
     const assets: Record<string, MediaAsset> = {}
-    clipList.forEach((f, i) => {
+    needed.forEach((f, i) => {
       assets[f.id] = live.assets[ids[i]]
     })
-    const overlays = overlayList.map((_, i) => live.assets[ids[clipList.length + i]])
+    for (const [clipId, assetId] of extraIds) if (assetId !== undefined) assets[clipId] = live.assets[assetId]
+    const overlays = overlayList.map((_, i) => live.assets[ids[needed.length + i]])
     const loopClips = new Set(clipList.filter((f) => f.chosen).map((f) => f.id))
     // Several clips follow the texts, a new one every two texts. Only now: how long each one
     // is shows what is left of it when it comes back.
@@ -268,7 +286,7 @@ async function runImport(
     if (!(await flushOutgoing(true))) return
     createdId = null
     const onIt = new Set(plan.timeline.map((s) => s.clip))
-    const spare = clipList.filter((f) => !onIt.has(f.id)).map((f) => f.name)
+    const spare = clipList.filter((f) => assets[f.id] && !onIt.has(f.id)).map((f) => f.name)
     describeResult(plan, plan !== asked, project.name, warnings, unused, spare)
   } catch (err) {
     console.error('OL Premiere: the reel plan could not be imported', err)

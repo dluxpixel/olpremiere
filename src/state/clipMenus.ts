@@ -4,7 +4,7 @@
 
 import { DEFAULT_APPEARANCE_DUR, ENTRANCE_PRESETS, EXIT_PRESETS } from '../engine/anim/appearance'
 import { ensureTitleFont, TITLE_FONT_OPTIONS } from '../engine/render/titleFonts'
-import { activeSequence, isTitleClip, type Clip } from '../engine/types'
+import { activeSequence, isTitleClip, type Clip, type Id, type MediaAsset, type Sequence } from '../engine/types'
 import {
   APPEARANCE_SPEEDS,
   saveClipAppearanceAsDefault,
@@ -12,6 +12,7 @@ import {
   setClipsAppearanceDur,
 } from './appearanceActions'
 import { splitTitleIntoWordCaptions } from './captionActions'
+import { assetBehindText, setClipBehindTexts, textsAmong, videosToPick } from './clipBehindText'
 import type { MenuItem } from './contextMenu'
 import { setTitlesFontSize, updateTitles } from './titleActions'
 import { useStore } from './store'
@@ -162,6 +163,25 @@ export function appearanceMenuItems(clip: Clip, picked: string[] = [clip.id]): M
     { label: `Entrance${suffix}`, separator: true, submenu: entranceSub },
     { label: `Exit${suffix}`, submenu: exitSub },
     { label: 'Animation', submenu: animationSub },
+  ]
+}
+
+/** The clip behind a text of a reel (clipBehindText.ts), for every text among `ids`. Nothing when there is none. */
+export function behindTextItems(seq: Sequence, assets: Readonly<Record<Id, MediaAsset>>, ids: readonly Id[]): MenuItem[] {
+  const texts = textsAmong(seq, assets, ids)
+  const videos = texts.length > 0 ? videosToPick(assets) : []
+  if (videos.length === 0) return []
+  const behind = new Set(texts.map((id) => assetBehindText(seq, assets, id)))
+  return [
+    {
+      label: texts.length > 1 ? `Clip behind these ${texts.length} texts` : 'Clip behind this text',
+      separator: true,
+      submenu: videos.map((v) => ({
+        label: v.name,
+        checked: behind.size === 1 && behind.has(v.id),
+        onClick: () => setClipBehindTexts(texts, v.id),
+      })),
+    },
   ]
 }
 

@@ -7,6 +7,7 @@ import { titleInkBoxUV } from '../engine/render/titleRaster'
 import type { ResolvedTransform } from '../engine/render/types'
 import { alignShiftX, safeRect } from '../engine/safeSnap'
 import { boxFromQuad } from '../engine/snapTransform'
+import { lastFrameS } from '../engine/timecode'
 import { clipDurationS, recomputeDuration, resolveStart } from '../engine/timeline'
 import {
   activeSequence,
@@ -100,14 +101,18 @@ function addTitle(
     useToasts.getState().show('No unlocked video track for the title', 'danger')
     return
   }
-  const wantS = atS ?? s.ui.playheadS
+  // End, and a reel played out, leave the playhead on the reel's last frame. A text he adds there
+  // comes after the reel, so it starts at its end, not one frame over the last card.
+  const { playheadS } = s.ui
+  const atEnd = reel && atS === undefined && playheadS < seq.durationS && playheadS >= lastFrameS(seq.durationS, seq.fps) - 1e-6
+  const wantS = atEnd ? lastFrameS(seq.durationS, seq.fps) + 1 / seq.fps : (atS ?? playheadS)
   let clip = newTitleClip(def, wantS, durationS)
   // New titles inherit the saved default entrance/exit, so a chosen "how it
   // appears" applies every time (compiled to keyframes up front).
   if (appearance && !isEmptyAppearance(appearance)) clip = applyAppearanceToClip(clip, appearance, seq.width, seq.height)
   updateActiveSequence(label, (from) => {
     // The cards of a gym reel fill their line from end to end, so its texts get a line above.
-    const line = reel ? lineForNewText(from, wantS, clipDurationS(clip)) : { seq: from, trackId: target!.id }
+    const line = reel ? lineForNewText(from, s.project.assets, wantS, clipDurationS(clip)) : { seq: from, trackId: target!.id }
     const sq = line.seq
     const track = sq.tracks.find((t) => t.id === line.trackId)
     if (!track) return from
@@ -120,7 +125,7 @@ function addTitle(
     )
     return withClipBehindNewText(recomputeDuration({ ...sq, tracks }), s.project.assets, clip.id)
   })
-  s.setUI({ selection: [clip.id] })
+  s.setUI({ selection: [clip.id], ...(atEnd && !s.ui.playing ? { playheadS: wantS } : {}) })
   // Not while the video plays: the field only shows on a paused picture.
   // Marked FRESH: typing that ends with it still empty takes it away again (dropEmptyFreshTitle).
   if (typeNow && !s.ui.playing) startTextEdit(clip.id, true)
@@ -144,6 +149,15 @@ function findClip(clipId: string): Clip | undefined {
  * sound, a line of its own) goes with it, or the reel would end on footage with no text.
  */
 export function dropEmptyFreshTitle(clipId: string): void {
+  dropIfEmpty(clipId)
+  // It was the last thing on the timeline: back to the last picture, not the black after it.
+  const { ui, project, setUI } = useStore.getState()
+  const seq = activeSequence(project)
+  const pastF = (ui.playheadS - seq.durationS) * seq.fps
+  if (!ui.playing && isCardReel(seq, project.assets) && pastF > -0.5 && pastF < 1) setUI({ playheadS: lastFrameS(seq.durationS, seq.fps) })
+}
+
+function dropIfEmpty(clipId: string): void {
   const s = useStore.getState()
   const clip = findClip(clipId)
   if (!clip?.title || clip.title.text.trim() !== '') return

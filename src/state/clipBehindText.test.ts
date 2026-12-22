@@ -7,7 +7,7 @@ import { makeAsset, makeClip, makeSeq, makeTrack } from '../components/timelineT
 const toasts: string[] = []
 vi.mock('./toasts', () => ({ useToasts: { getState: () => ({ show: (m: string) => toasts.push(m) }) } }))
 
-const { assetBehindText, isCardReel, putClipBehindText, reelTexts, setClipBehindTexts, videosToPick, withClipBehindNewText } = await import('./clipBehindText')
+const { assetBehindText, isCardReel, lineForNewText, putClipBehindText, reelTexts, setClipBehindTexts, videosToPick, withClipBehindNewText } = await import('./clipBehindText')
 const { addTitleClip } = await import('./titleActions')
 const { copySelection, duplicateSelection, pasteAt } = await import('./clipboard')
 const { useStore } = await import('./store')
@@ -271,6 +271,86 @@ describe('a text he adds after the end', () => {
   })
 })
 
+describe('a text he adds where the reel ended', () => {
+  /** The reel with a title of 3 s laid at `at` on its own line, and its clip behind it. */
+  function added(at: number, seq: Sequence): Sequence {
+    const t = newTitleClip(defaultTitleDef('more'), at, 3)
+    const line = lineForNewText(seq, assets, at, 3)
+    const tracks = line.seq.tracks.map((x) => (x.id === line.trackId ? { ...x, clips: [...x.clips, t].sort((p, q) => p.startS - q.startS) } : x))
+    return withClipBehindNewText({ ...line.seq, tracks }, assets, t.id)
+  }
+  const locked = (seq: Sequence): Sequence => ({ ...seq, tracks: seq.tracks.map((t) => (t.id === 'A1' ? { ...t, locked: true } : t)) })
+
+  it('on its last frame, where a reel played out leaves the playhead, is a text after it: the next clip comes', () => {
+    for (const seq of [reel(), locked(reel())]) {
+      expect(v1(added(24 - 1 / 30, seq)).slice(1).map((x) => x.slice(0, 3))).toEqual([
+        ['b', 8, 24],
+        ['c', 24, r(27 - 1 / 30)],
+      ])
+    }
+  })
+
+  it('gets no clip where his own video on a line above is the picture already, and shows over that video', () => {
+    const seq = reel()
+    const own = makeTrack({ id: 'V3', name: 'V3', clips: [makeClip({ id: 'own', assetId: 'c', startS: 24, outS: 6 })] })
+    const withOwn = { ...seq, tracks: [...seq.tracks.slice(0, 2), own, seq.tracks[2]!] }
+    const out = added(25, withOwn)
+    expect(v1(out)).toEqual(v1(seq))
+    expect(videoTracks(out).findIndex((t) => t.clips.some((c) => c.title))).toBe(3)
+    // Hidden, it is no picture.
+    const hidden = { ...withOwn, tracks: withOwn.tracks.map((t) => (t.id === 'V3' ? { ...t, muted: true } : t)) }
+    expect(v1(added(25, hidden)).at(-1)!.slice(0, 3)).toEqual(['c', 25, 28])
+  })
+
+  it('gets a clip for the part his own video leaves open, and none of its sound under that video', () => {
+    const seq = reel()
+    const own = makeTrack({ id: 'V3', name: 'V3', clips: [makeClip({ id: 'own', assetId: 'c', startS: 22, outS: 3 })] })
+    const out = added(24.5, { ...seq, tracks: [...seq.tracks.slice(0, 2), own, seq.tracks[2]!] })
+    expect(v1(out).slice(1).map((x) => x.slice(0, 3))).toEqual([
+      ['b', 8, 24],
+      ['c', 25, 27.5],
+    ])
+    expect(a1(out)).toEqual(v1(out))
+  })
+
+  it('is as loud as the end of the reel, not as its loudest part, and not silent after a fade out', () => {
+    const drawnEnd = (keys: [number, number][]) => {
+      const seq = reel()
+      const volume = keys.map(([t, value]) => ({ t, value, ease: 'linear' as const }))
+      const tracks = seq.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (c.id === 's-b' ? { ...c, keyframes: { volume } } : c)) }))
+      return audioTracks(added(24, { ...seq, tracks }))[0]!.clips.at(-1)!
+    }
+    const ducked = drawnEnd([[0, 0], [10, 0], [11, -30]])
+    expect([ducked.assetId, ducked.audioGainDb]).toEqual(['c', -30])
+    expect(drawnEnd([[0, -6], [15, -6], [16, -60]]).audioGainDb).toBe(-6)
+  })
+
+  it('never goes on a hidden line', () => {
+    const seq = reel()
+    const hidden = { ...seq, tracks: seq.tracks.map((t) => (t.id === 'V2' ? { ...t, muted: true } : t)) }
+    expect(videoTracks(added(24, hidden)).map((t) => t.clips.length)).toEqual([3, 5, 1])
+  })
+})
+
+describe('a text after the end with the sound line locked', () => {
+  it('still gets a clip, its sound on a free line, and the locked sound is not touched', () => {
+    const seq = reel()
+    const t = newTitleClip(defaultTitleDef('more'), 24.5, 3)
+    const tracks = seq.tracks.map((x) => (x.id === 'V2' ? { ...x, clips: [...x.clips, t] } : x.id === 'A1' ? { ...x, locked: true } : x))
+    const out = withClipBehindNewText({ ...seq, tracks }, assets, t.id)
+    expect(v1(out).slice(1).map((x) => x.slice(0, 3))).toEqual([
+      ['b', 8, 24],
+      ['b', 24, 24.5],
+      ['c', 24.5, 27.5],
+    ])
+    expect(audioTracks(out)[0]!.clips).toEqual(audioTracks(seq)[0]!.clips)
+    expect(row(audioTracks(out)[1]!.clips).map((x) => x.slice(0, 3))).toEqual([
+      ['b', 24, 24.5],
+      ['c', 24.5, 27.5],
+    ])
+  })
+})
+
 describe('sound and picture he cut on their own', () => {
   /** The reel with the clips of one line changed by id. */
   const change = (over: Record<string, Partial<Clip>>, seq = reel()): Sequence => ({
@@ -293,6 +373,19 @@ describe('sound and picture he cut on their own', () => {
     ])
     // What is left of b has no sound any more, and does not get it back when the project opens.
     expect(videoTracks(out)[0]!.clips[2]!.ownAudioOff).toBe(true)
+  })
+
+  it('sound he cut short stays cut short through a short clip in between, and when only a piece of it was deleted', () => {
+    const early = put(put(change({ 's-b': { outS: 2.5 } }), 't3', 'short'), 't3', 'c')
+    expect(sounds(early)[0]!.at(-1)!.slice(0, 3)).toEqual(['c', 8, 10.5])
+    const late = put(put(change({ 's-b': { startS: 11.5, inS: 3.5 } }), 't3', 'short'), 't3', 'c')
+    expect(sounds(late)[0]![1]!.slice(0, 3)).toEqual(['c', 11.5, 14])
+  })
+
+  it('sound cut off before the text, next to a clip whose sound is switched off, stays quiet', () => {
+    const seq = change({ 'v-a': { outS: 11.5 }, 's-a': { outS: 7 }, 'v-b': { startS: 11.5, outS: 12.5 }, 's-b': { startS: 11.5, outS: 12.5, enabled: false } })
+    const c = audioTracks(put(seq, 't3', 'c'))[0]!.clips.find((x) => x.assetId === 'c')!
+    expect([c.enabled, c.startS]).toEqual([false, 11.5])
   })
 
   it('sound that starts late stays with the part of the picture it belongs to', () => {
@@ -365,6 +458,41 @@ describe('the sound of the clip that comes in', () => {
     expect(audioTracks(off)[0]!.clips.map((c) => c.enabled)).toEqual([false, false, false, false])
     const drawn = put(withSound({ keyframes: { volume: [{ t: 0, value: -60, ease: 'linear' }] } }), 't4', 'c')
     expect(audioTracks(drawn)[0]!.clips.find((c) => c.assetId === 'c')!.audioGainDb).toBe(-60)
+  })
+
+  it('stays off where the clip was muted, also beside a short bit of one that plays its own sound', () => {
+    const seq = reel()
+    const at: Record<string, Partial<Clip>> = {
+      'v-a': { outS: 8.5, linkId: undefined },
+      'v-b': { startS: 8.5, outS: 15.5, linkId: undefined, ownAudioOff: true },
+    }
+    const own: Sequence = {
+      ...seq,
+      tracks: seq.tracks.map((t) => (t.kind === 'audio' ? { ...t, clips: [] } : { ...t, clips: t.clips.map((c) => ({ ...c, ...at[c.id] })) })),
+    }
+    const c = videoTracks(put(own, 't3', 'c'))[0]!.clips.find((x) => x.assetId === 'c')!
+    expect(c.ownAudioOff).toBe(true)
+  })
+
+  it('is as loud as the volume he drew just there, not somewhere else in the old clip', () => {
+    const seq = reel()
+    const duck = [0, 12, 14].map((t) => ({ t, value: t === 14 ? 0 : -30, ease: 'linear' as const }))
+    const drawn: Sequence = { ...seq, tracks: seq.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (c.id === 's-b' ? { ...c, keyframes: { volume: duck } } : c)) })) }
+    const gain = (text: string) => audioTracks(put(drawn, text, 'c'))[0]!.clips.find((c) => c.assetId === 'c')!.audioGainDb
+    expect([gain('t3'), gain('t4'), gain('t5')]).toEqual([-30, -30, 0])
+  })
+
+  it('keeps the fades of the reel, in at its start and out at its end, picture and sound', () => {
+    const seq = reel()
+    const fade: Record<string, Partial<Clip>> = { 'v-a': { fadeInS: 0.5 }, 's-a': { fadeInS: 1 }, 'v-b': { fadeOutS: 0.75 }, 's-b': { fadeOutS: 1.5 } }
+    const faded: Sequence = { ...seq, tracks: seq.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...c, ...fade[c.id] })) })) }
+    const out = put(put(put(faded, 't5', 'short'), 't1', 'c'), 't3', 'c')
+    const ends = (clips: Clip[]) => [clips[0]!.fadeInS, ...clips.slice(1).map((c) => c.fadeInS), ...clips.slice(0, -1).map((c) => c.fadeOutS), clips.at(-1)!.fadeOutS]
+    for (const [clips, inS, outS] of [[videoTracks(out)[0]!.clips, 0.5, 0.75], [audioTracks(out)[0]!.clips, 1, 1.5]] as const) {
+      const all = ends(clips)
+      expect([all[0], all.at(-1)]).toEqual([inS, outS])
+      expect(all.slice(1, -1).every((x) => x === 0)).toBe(true)
+    }
   })
 
   it('is as loud as the one that goes', () => {
@@ -451,6 +579,21 @@ describe('from the inspector and the menu', () => {
     useStore.getState().undo()
     expect(v1(now())).toHaveLength(2)
     expect(videoTracks(now())[1]!.clips).toHaveLength(5)
+  })
+
+  it('End, then the T key, twice: each text starts where the reel ended, on the line of the cards, with the next clip', () => {
+    for (const [from, words] of [[24, 'one'], [27, 'two']] as const) {
+      expect(now().durationS).toBeCloseTo(from, 6)
+      useStore.getState().setUI({ playheadS: from - 1 / 30 })
+      addTitleClip(words)
+      expect(useStore.getState().ui.playheadS).toBeCloseTo(from, 6)
+    }
+    expect(videoTracks(now()).map((t) => t.clips.length)).toEqual([4, 7])
+    expect(v1(now()).slice(1)).toEqual([
+      ['b', 8, 24, 0],
+      ['c', 24, 27, 0],
+      ['c', 27, 30, 3],
+    ])
   })
 
   it('the T key in the middle of a full reel adds the text right there, on a line of its own, and no footage', () => {

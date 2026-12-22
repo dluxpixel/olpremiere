@@ -12,6 +12,7 @@
 // past its picture, or start before it, is not behind this text and stays.
 
 import { fillStretch, TEXTS_PER_CLIP } from '../engine/clipsByText'
+import { evalChannel } from '../engine/keyframes'
 import {
   addTrack,
   canPlace,
@@ -129,21 +130,34 @@ export function videosToPick(assets: Assets): MediaAsset[] {
 /** How the clip that goes sounded, so the one that comes sounds the same. */
 type Sound = { kind: 'linked'; trackId: Id; gainDb: number; enabled: boolean } | { kind: 'own'; gainDb: number } | { kind: 'silent' }
 
-/** How loud a clip is set. Where he drew its volume, the loudest it gets: drawn down to nothing stays nothing. */
-const levelOf = (c: Clip): number => {
+/** How much of a clip says how loud the reel is just before or after it. Longer than a fade out. */
+const NEARBY_S = 2
+
+/**
+ * How loud a clip is set between two times. Where he drew its volume, the loudest it gets just
+ * there (turned down under a song stays down), or in its nearest bit when it does not play
+ * there at all: a clip added after the end is as loud as the reel was, not as its last fade.
+ */
+function levelOf(c: Clip, fromS: number, toS: number): number {
   const drawn = c.keyframes?.volume
-  return drawn?.length ? Math.max(...drawn.map((k) => k.value)) : c.audioGainDb
+  if (!drawn?.length) return c.audioGainDb
+  const lengthS = clipEndS(c) - c.startS
+  let a = Math.max(0, fromS - c.startS)
+  let b = Math.min(clipEndS(c), toS) - c.startS
+  if (b <= a) [a, b] = b <= 0 ? [0, Math.min(NEARBY_S, lengthS)] : [Math.max(0, lengthS - NEARBY_S), lengthS]
+  const at = (t: number): number => evalChannel(drawn, t, c.audioGainDb)
+  return Math.max(at(a), at(b), ...drawn.filter((k) => k.t > a && k.t < b).map((k) => k.value))
 }
 
 /** The clips on the sound lines that belong to a picture. */
 const soundsOf = (seq: Sequence, picture: Clip): Clip[] =>
   picture.linkId === undefined ? [] : seq.tracks.flatMap((t) => (t.kind === 'audio' ? t.clips.filter((c) => c.linkId === picture.linkId) : []))
 
-function soundOf(seq: Sequence, clip: Clip): Sound {
-  if (clip.linkId === undefined) return clip.ownAudioOff ? { kind: 'silent' } : { kind: 'own', gainDb: levelOf(clip) }
+function soundOf(seq: Sequence, clip: Clip, fromS: number, toS: number): Sound {
+  if (clip.linkId === undefined) return clip.ownAudioOff ? { kind: 'silent' } : { kind: 'own', gainDb: levelOf(clip, fromS, toS) }
   const [a] = soundsOf(seq, clip)
   const line = a && seq.tracks.find((t) => t.clips.includes(a))
-  return line ? { kind: 'linked', trackId: line.id, gainDb: levelOf(a), enabled: a.enabled } : { kind: 'silent' }
+  return line ? { kind: 'linked', trackId: line.id, gainDb: levelOf(a, fromS, toS), enabled: a.enabled } : { kind: 'silent' }
 }
 
 const plainRun = (c: Clip): boolean => c.speed === 1 && c.freezeAtS === undefined
@@ -173,25 +187,41 @@ function layOver(seq: Sequence, assets: Assets, s: Stretch, asset: MediaAsset): 
   const touched = v1.clips.filter(reaches)
   if (v1.locked || touched.some((c) => groupLocked(seq, c.id))) return 'locked'
 
-  // The sound to copy: of the clip that goes (the one seen longest), else of the nearest one
-  // that has any. A clip filmed without sound says nothing about how loud the next one is.
+  // The sound to copy: of the clip that goes (the one seen longest that still has its sound),
+  // else of the nearest one filmed with any. A clip filmed without sound says nothing about
+  // how loud the next one is.
   const heard = (c: Clip): boolean => assets[c.assetId]?.hasAudio === true
+  const voicesOf = (c: Clip): Clip[] => (!heard(c) ? [] : c.linkId !== undefined ? soundsOf(seq, c).filter(reaches) : c.ownAudioOff ? [] : [c])
   const longest = [...behind].sort((a, b) => seenF(b, s, fps) - seenF(a, s, fps))
   const near = [...v1.clips].sort((a, b) => Math.abs(a.startS - startS) - Math.abs(b.startS - startS))
-  const model = [...longest, ...near].find(heard)
+  // A picture that plays its own sound cannot say where the new sound stops (heardS, below), so
+  // a short bit of one never speaks for the longer muted clip beside it.
+  const usual = [...longest, ...near].find(heard)
+  const model = longest.find((c) => voicesOf(c).length > 0 && (c === usual || c.linkId !== undefined)) ?? usual
   const a1 = seq.tracks.find((t) => t.kind === 'audio')
-  const sound: Sound = model
-    ? soundOf(seq, model)
-    : a1
-      ? { kind: 'linked', trackId: a1.id, gainDb: 0, enabled: true }
-      : { kind: 'own', gainDb: 0 }
+  // The clip was here and its sound was not: he took it out, or cut it off before this text.
+  const silent = model !== undefined && behind.includes(model) && voicesOf(model).length === 0
+  const sound: Sound = silent
+    ? { kind: 'silent' }
+    : model
+      ? soundOf(seq, model, startS, endS)
+      : a1
+        ? { kind: 'linked', trackId: a1.id, gainDb: 0, enabled: true }
+        : { kind: 'own', gainDb: 0 }
   // Where he cut the old sound shorter than its picture, the new one is quiet there too.
   const [first, last] = [behind[0], behind[behind.length - 1]]
-  const lead = first && heard(first) ? soundsOf(seq, first) : []
-  const tail = last && heard(last) ? soundsOf(seq, last) : []
-  const quietIn = lead.length ? Math.max(0, Math.min(...lead.map((c) => c.startS)) - Math.max(startS, first!.startS)) : 0
-  const quietOut = tail.length ? Math.max(0, Math.min(endS, clipEndS(last!)) - Math.max(...tail.map(clipEndS))) : 0
+  const voices = behind.flatMap(voicesOf)
+  const quietIn = voices.length && heard(first!) ? Math.max(0, Math.min(...voices.map((c) => c.startS)) - Math.max(startS, first!.startS)) : 0
+  const quietOut = voices.length && heard(last!) ? Math.max(0, Math.min(endS, clipEndS(last!)) - Math.max(...voices.map(clipEndS))) : 0
   const heardS = { from: startS + quietIn, to: endS - quietOut }
+  // A fade that began or ended in this stretch, picture and sound each their own, stays.
+  const fades = (clips: readonly Clip[]): { inS: number; outS: number } => {
+    const from = clips.length ? clips.reduce((a, b) => (b.startS < a.startS ? b : a)) : undefined
+    const to = clips.length ? clips.reduce((a, b) => (clipEndS(b) > clipEndS(a) ? b : a)) : undefined
+    return { inS: from && from.startS >= startS - EPS ? from.fadeInS : 0, outS: to && clipEndS(to) <= endS + EPS ? to.fadeOutS : 0 }
+  }
+  const pictureFades = fades(behind)
+  const voiceFades = fades(voices)
 
   // Cut at both ends of the stretch (the far end first: the near cut gives the right half a
   // new id), then take out what lies inside, each clip with its own sound.
@@ -226,6 +256,8 @@ function layOver(seq: Sequence, assets: Assets, s: Stretch, asset: MediaAsset): 
   else if (after && afterInF - needF >= 0) fromF = afterInF - needF
 
   let atF = s.startF
+  const pictures: Id[] = []
+  const sounds: Id[] = []
   for (const p of fillStretch(lengthF, needF, fromF)) {
     const placed: Clip = { ...newClipFromAsset(asset, atF / fps), inS: p.fromF / fps, outS: (p.fromF + p.n) / fps }
     let picture = fitNewClipToFrame(placed, asset, next)
@@ -242,12 +274,21 @@ function layOver(seq: Sequence, assets: Assets, s: Stretch, asset: MediaAsset): 
         const voice: Clip = { ...placed, id: newId(), linkId, startS: from, inS, outS: inS + to - from, audioGainDb: sound.gainDb, enabled: sound.enabled }
         next = { ...line.seq, tracks: line.seq.tracks.map((t, i) => (i === line.trackIndex ? { ...t, clips: inOrder([...t.clips, voice]) } : t)) }
         picture = { ...picture, linkId }
+        sounds.push(voice.id)
       }
     }
+    pictures.push(picture.id)
     next = { ...next, tracks: next.tracks.map((t) => (t.id === v1.id ? { ...t, clips: inOrder([...t.clips, picture]) } : t)) }
     atF += p.n
   }
-  return recomputeDuration(next)
+  const faded = (c: Clip): Clip => {
+    const [made, f] = pictures.includes(c.id) ? [pictures, pictureFades] : [sounds, voiceFades]
+    const i = made.indexOf(c.id)
+    if (i < 0 || (f.inS === 0 && f.outS === 0)) return c
+    const lengthS = clipEndS(c) - c.startS
+    return { ...c, fadeInS: i === 0 ? Math.min(f.inS, lengthS) : 0, fadeOutS: i === made.length - 1 ? Math.min(f.outS, lengthS) : 0 }
+  }
+  return recomputeDuration({ ...next, tracks: next.tracks.map((t) => (cuttable(t) ? { ...t, clips: t.clips.map(faded) } : t)) })
 }
 
 /**
@@ -276,8 +317,12 @@ function cutThrough(seq: Sequence, assets: Assets, ids: readonly Id[], atS: numb
   }
 }
 
-/** Let the reel's last picture run on to `toS`, with the sound that ends with it, as far as its video goes. */
+/**
+ * Let the reel's last picture run on to `toS`, with the sound that ends with it, as far as its
+ * video goes. Sound on a line he locked holds the pair as it is.
+ */
 function runOn(seq: Sequence, assets: Assets, last: Clip, toS: number): Sequence {
+  if (groupLocked(seq, last.id)) return seq
   const group = clipGroupIds(seq, last.id)
   const ends = seq.tracks.flatMap((t) => t.clips.filter((c) => group.includes(c.id) && Math.abs(clipEndS(c) - clipEndS(last)) < 1 / seq.fps))
   return ends.reduce((out, c) => trimClipTo(out, assets, c.id, 'out', toS), seq)
@@ -304,14 +349,25 @@ export function withClipBehindNewText(seq: Sequence, assets: Assets, textId: Id)
   // How many texts in a row the last clip already has, this one not counted.
   let run = 0
   for (let k = i - 1; k >= 0 && assetBehindText(seq, assets, texts[k]!.id) === last.assetId; k--) run++
-  const midText = endF > s.startF
+  // Not for one frame: End, and a reel played out, leave the playhead on its last frame, and a
+  // text pasted there comes after the reel.
+  const midText = endF - s.startF > 1
   const bin = videosToPick(assets)
   const at = bin.findIndex((a) => a.id === last.assetId)
   const asset = midText || run < TEXTS_PER_CLIP ? lastAsset : bin[(at + 1) % bin.length]
-  if (lastAsset?.kind !== 'video' || !asset || v1.locked || groupLocked(seq, last.id)) return seq
+  if (lastAsset?.kind !== 'video' || !asset || v1.locked) return seq
+  // Where his own video on a line above is the picture already, nothing goes under it: only
+  // the time it leaves open is filled.
+  const freeF = Math.max(endF, s.startF)
+  const openF = Math.round(coveredTo(seq, assets, freeF / seq.fps) * seq.fps)
+  if (openF >= s.endF) return seq
+  if (openF > freeF) {
+    const put = layOver(seq, assets, { startF: openF, endF: s.endF }, asset)
+    return put === 'locked' ? seq : put
+  }
   // Half over the picture already: the same shot runs on under it, never a cut mid text. A
   // moment after the end: it runs on up to the text, so nothing goes black in between.
-  const onF = midText ? s.endF : s.startF - endF <= Math.round(FOLLOWS_ON_S * seq.fps) ? s.startF : endF
+  const onF = midText ? s.endF : s.startF - endF <= Math.round(FOLLOWS_ON_S * seq.fps) ? Math.max(s.startF, endF) : endF
   let out = onF > endF ? runOn(seq, assets, last, onF / seq.fps) : seq
   for (const [startF, stopF, a] of [
     [pictureEndF(out), onF, lastAsset],
@@ -330,15 +386,33 @@ export function withClipsBehindNewTexts(before: Sequence, after: Sequence, asset
   return textsAmong(after, assets, ids).reduce((out, id) => withClipBehindNewText(out, assets, id), after)
 }
 
+/** The videos he sees on a line above V1. */
+const shownVideos = (t: Track, assets: Assets): Clip[] => (t.muted ? [] : t.clips.filter((c) => c.enabled && assets[c.assetId]?.kind === 'video'))
+
+/** Up to when his own videos on the lines above V1 fill the picture, from `fromS` on without a break. */
+function coveredTo(seq: Sequence, assets: Assets, fromS: number): number {
+  return inOrder(
+    videoTracks(seq)
+      .slice(1)
+      .flatMap((t) => shownVideos(t, assets)),
+  ).reduce((toS, c) => (c.startS <= toS + EPS ? Math.max(toS, clipEndS(c)) : toS), fromS)
+}
+
+/** The highest line above V1 with a video on it that shows between two times: its place among the video lines, or 0. */
+function videoAbove(seq: Sequence, assets: Assets, fromS: number, toS: number): number {
+  const shows = (c: Clip): boolean => c.startS < toS - EPS && clipEndS(c) > fromS + EPS
+  return videoTracks(seq).reduce((top, t, i) => (i > 0 && shownVideos(t, assets).some(shows) ? i : top), 0)
+}
+
 /**
  * Where a new text goes in a reel of cards: the first line above the clips that is free just
- * then, else a new one. It never moves along to where the cards leave room: his text belongs
- * at the time he put it.
+ * then, else a new one. Never a hidden line, and never under a video, where he would not see
+ * it. It never moves along to where the cards leave room: his text belongs at the time he put it.
  */
-export function lineForNewText(seq: Sequence, startS: number, durationS: number): { seq: Sequence; trackId: Id } {
+export function lineForNewText(seq: Sequence, assets: Assets, startS: number, durationS: number): { seq: Sequence; trackId: Id } {
   const free = videoTracks(seq)
-    .slice(1)
-    .find((t) => !t.locked && !isCaptionTrack(t) && canPlace(t, startS, durationS))
+    .slice(videoAbove(seq, assets, startS, startS + durationS) + 1)
+    .find((t) => !t.locked && !t.muted && !isCaptionTrack(t) && canPlace(t, startS, durationS))
   if (free) return { seq, trackId: free.id }
   const grown = addTrack(seq, 'video')
   return { seq: grown, trackId: grown.tracks.find((t) => !seq.tracks.includes(t))!.id }

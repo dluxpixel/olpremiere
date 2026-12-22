@@ -18,7 +18,7 @@ import { activeSequence, type Clip } from '../engine/types'
 import { contentBox } from '../engine/contentFrame'
 import { MOMENT_EPS, clipKeyframeTimes } from '../engine/keyframes'
 import { setLivePreviewTransform } from '../engine/preview'
-import { previewClipMenu } from '../state/clipMenus'
+import { behindTextItems, previewClipMenu } from '../state/clipMenus'
 import { punchInAtPoint } from '../state/motionActions'
 import { channelKeyframes, resolveChannel } from '../engine/effects/channels'
 import {
@@ -495,6 +495,7 @@ function OverlayInner({ canvas, chromeHidden }: { canvas: HTMLCanvasElement | nu
             // for good, from a menu item that read as a local action. The aim
             // belongs to the move: the shelf's moves each carry their own, and
             // 'Punch in here' above still aims one punch at one point.
+            ...behindTextItems(seq, project.assets, ids),
             ...previewClipMenu(clip, ids).map((item, idx) => (idx === 0 ? { ...item, separator: true } : item)),
           ])
         return

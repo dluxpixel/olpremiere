@@ -351,15 +351,16 @@ function ClipPanel({
           Speed rides INSIDE EffectControls right after the stack (titles pass
           no slot: they have no speed); Audio follows; the read-only Details
           metadata sits LAST (it answers questions, it doesn't edit anything). */}
+      {/* A text of a reel decides which clip plays behind it (his ask, 2026-12-22). First, so
+          it is in the same place for the reel's own texts and for the ones he adds. */}
+      {!audioFirst && <ClipBehindText clip={clip} seq={seq} />}
+
       {isTitle && (
         <>
           <TitleControls clip={clip} />
           <div className="h-px bg-border" />
         </>
       )}
-
-      {/* A text of a reel decides which clip plays behind it (his ask, 2026-12-22). */}
-      {!audioFirst && <ClipBehindText clip={clip} seq={seq} />}
 
       {/* A SOUND clip is about its sound: Audio leads even the effects. */}
       {audioFirst && showAudio && (
